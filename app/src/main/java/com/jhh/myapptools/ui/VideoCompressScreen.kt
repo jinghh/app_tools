@@ -91,7 +91,7 @@ fun VideoCompressScreen(
         targetMb = targetMb.coerceIn(targetRange.start, targetRange.endInclusive)
     }
 
-    /** 倍速：1f = 原速。>1 缩短时长，体积约按倍数缩小（画质基本不损） */
+    /** 倍速：1f = 原速。>1 缩短时长、体积约按倍数缩小；码率不变，画质略降 */
     var speed by remember { mutableFloatStateOf(1f) }
 
     var running by remember { mutableStateOf(false) }
@@ -362,7 +362,7 @@ fun VideoCompressScreen(
                     }
                 }
 
-                // 倍速：缩短时长 → 体积约按倍数缩小，且画质基本不损（每帧分到的比特不变）
+                // 倍速：码率不变 → 时长/体积约按倍数缩小；每帧比特减少，画质略降
                 Text("倍速", style = MaterialTheme.typography.bodyMedium)
                 // FlowRow 自适应换行，避免 5 个倍速按钮挤一行导致文字被压扁
                 FlowRow(
@@ -386,12 +386,13 @@ fun VideoCompressScreen(
                 }
                 Text(
                     text = if (speed <= 1.01f) {
-                        "原速：不改变时长，只按目标大小压缩"
+                        "原速：不改变时长，按目标大小压缩"
                     } else {
                         val origSec = (inputInfo?.durationMs ?: 0L) / 1000.0
                         val outSec = origSec / speed
-                        "输出时长约 ${formatSeconds(outSec)}（原 ${formatSeconds(origSec)}）" +
-                            "；体积约缩小到 1/${speedText(speed)}，画质基本不变"
+                        "输出时长约 ${formatSeconds(outSec)}（原 ${formatSeconds(origSec)}）；" +
+                            "体积约 ${formatMb(targetMb / speed)}（目标 ${formatMb(targetMb)}），" +
+                            "达标即停（画质略降）"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,

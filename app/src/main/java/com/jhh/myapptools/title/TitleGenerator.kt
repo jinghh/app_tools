@@ -162,9 +162,17 @@ internal class TitleGenerator(
             ""
         }
 
+        // 关闭发送时明确告知模型"无画面"，避免它按文字凭空描述画面；
+        // FRAME_COUNT 仍替换，兼容用户此前保存的旧模板
+        val frameLine = if (frameFiles.isEmpty()) {
+            "本次不提供画面关键帧，请仅根据文件名与补充描述创作。"
+        } else {
+            "关键帧共 ${frameFiles.size} 张，按时间顺序排列。"
+        }
         return templateProvider()
             .replace("{{FILE_LINE}}", fileLine)
             .replace("{{DESCRIPTION}}", params.description.ifBlank { "无" })
+            .replace("{{FRAME_LINE}}", frameLine)
             .replace("{{FRAME_COUNT}}", frameFiles.size.toString())
             .replace("{{MIN_CHARS}}", params.minChars.toString())
             .replace("{{MAX_CHARS}}", params.maxChars.toString())

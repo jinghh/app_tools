@@ -13,7 +13,10 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -23,6 +26,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -32,8 +36,12 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -41,6 +49,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -49,7 +58,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -74,6 +85,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -156,6 +168,16 @@ internal fun TitleScreen(
     var source by remember { mutableStateOf(sourcePath?.let(::File)?.takeIf { it.isFile }) }
     var frames by remember { mutableStateOf<List<File>>(emptyList()) }
     var frameCount by remember { mutableIntStateOf(8) }
+    // 抽帧模式：均匀铺满全片 / 拖动预览后手动打点
+    var customMode by remember { mutableStateOf(false) }
+    // 打点取到的时间点（毫秒），按打点顺序；抽帧时按时间升序交给 extractor
+    var markedMs by remember { mutableStateOf<List<Long>>(emptyList()) }
+    // 进度条当前位置（毫秒）与该位置的即时预览帧
+    var scrubMs by remember { mutableLongStateOf(0L) }
+    var preview by remember { mutableStateOf<ImageBitmap?>(null) }
+    var sourceDurationMs by remember { mutableLongStateOf(0L) }
+    // 是否把关键帧发送给模型；关闭后仅凭文件名+描述生成
+    var sendFrames by remember { mutableStateOf(true) }
     var description by rememberSaveable {
         mutableStateOf(initialSource?.let { it.name.substringBeforeLast('.', it.name) } ?: "")
     }
@@ -223,13 +245,27 @@ internal fun TitleScreen(
         progress = 0f
         extracting = true
         frames = emptyList()
+
+        // 自定义模式：按打点时间升序抽帧；尚未打点时只提示，不报错（选片后自动抽帧会走到这里）
+        val markedTimes = if (customMode) markedMs.sorted().map { it / 1000.0 } else null
+        if (customMode && markedTimes.isNullOrEmpty()) {
+            extracting = false
+            status = "拖动进度条预览画面，点击「打点取帧」选定关键帧后再抽帧"
+            return
+        }
         val requested = frameCount
         extractJob = scope.launch {
             // IO 回调 -> Channel -> 主线程写 Compose state，避免跨线程写状态
             val events = Channel<Float>(Channel.CONFLATED)
             val work = async(Dispatchers.IO) {
                 try {
-                    runCatching { deps.extractor.extract(current, requested) { events.trySend(it) } }
+                    runCatching {
+                        if (markedTimes != null) {
+                            deps.extractor.extractAt(current, markedTimes) { events.trySend(it) }
+                        } else {
+                            deps.extractor.extract(current, requested) { events.trySend(it) }
+                        }
+                    }
                 } finally {
                     events.close()
                 }
@@ -241,7 +277,11 @@ internal fun TitleScreen(
             outcome.fold(
                 onSuccess = { extracted: ExtractedFrames ->
                     frames = extracted.files
-                    status = "已生成 ${extracted.files.size} 张关键帧，可预览"
+                    status = if (markedTimes != null) {
+                        "已按 ${markedTimes.size} 个打点抽取 ${extracted.files.size} 张关键帧，可预览"
+                    } else {
+                        "已生成 ${extracted.files.size} 张关键帧，可预览"
+                    }
                 },
                 onFailure = { e ->
                     if (e !is CancellationException) {
@@ -255,9 +295,10 @@ internal fun TitleScreen(
 
     fun runGenerate(nextRound: Int) {
         val current = source ?: return
-        val snapshot = frames.toList()
-        if (snapshot.isEmpty()) {
-            errorText = "请先抽取关键帧"
+        // 关闭发送时不要求抽帧，仅凭文件名+描述生成
+        val snapshot = if (sendFrames) frames.toList() else emptyList()
+        if (sendFrames && snapshot.isEmpty()) {
+            errorText = "请先抽取关键帧，或关闭「发送关键帧」"
             return
         }
         if (!deps.configStore.hasKey()) {
@@ -316,7 +357,23 @@ internal fun TitleScreen(
     }
 
     LaunchedEffect(source) {
-        if (source != null) runExtract()
+        val current = source
+        if (current != null) {
+            sourceDurationMs = withContext(Dispatchers.IO) { deps.extractor.readDurationMs(current) }
+            scrubMs = 0L
+            preview = null
+            runExtract()
+        }
+    }
+
+    // 拖动进度条：节流后加载当前帧预览；scrubMs 变化会取消上一次请求，避免竞态与 GIF 走 FFmpeg 时频繁起会话
+    LaunchedEffect(customMode, scrubMs, source) {
+        val current = source
+        if (!customMode || current == null) return@LaunchedEffect
+        delay(80L)
+        preview = withContext(Dispatchers.IO) {
+            deps.extractor.previewFrame(current, scrubMs)
+        }
     }
 
     Box(modifier = modifier.fillMaxSize()) {
@@ -353,14 +410,140 @@ internal fun TitleScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text("素材：${source?.name ?: ""}", style = MaterialTheme.typography.bodyMedium)
-                    Text("关键帧数量", style = MaterialTheme.typography.titleSmall)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf(4, 6, 8, 12).forEach { n ->
-                            FilterChip(
-                                selected = frameCount == n,
-                                onClick = { frameCount = n },
-                                label = { Text("${n} 张") },
+
+                    Text("抽帧方式", style = MaterialTheme.typography.titleSmall)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(
+                            selected = !customMode,
+                            onClick = {
+                                if (customMode) {
+                                    customMode = false
+                                    frames = emptyList()
+                                    status = ""
+                                }
+                            },
+                            label = { Text("全片均匀") },
+                            enabled = !extracting && !generating,
+                        )
+                        FilterChip(
+                            selected = customMode,
+                            onClick = {
+                                if (!customMode) {
+                                    customMode = true
+                                    frames = emptyList()
+                                    status = ""
+                                }
+                            },
+                            label = { Text("指定时间点") },
+                            enabled = !extracting && !generating,
+                        )
+                    }
+                    if (customMode) {
+                        val durationSec = sourceDurationMs / 1000.0
+                        if (sourceDurationMs > 0L) {
+                            // 当前帧预览 + 时间轴
+                            Text(
+                                "拖动定位到画面，点击「打点取帧」把它加入列表",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(160.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                val frame = preview
+                                if (frame != null) {
+                                    Image(
+                                        bitmap = frame,
+                                        contentDescription = "当前时间画面预览",
+                                        modifier = Modifier.fillMaxSize(),
+                                        contentScale = ContentScale.Fit,
+                                    )
+                                } else {
+                                    Text("当前位置无画面", style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
+                            Slider(
+                                value = scrubMs.toFloat().coerceIn(0f, sourceDurationMs.toFloat()),
+                                onValueChange = { scrubMs = it.toLong() },
+                                valueRange = 0f..sourceDurationMs.toFloat(),
+                                enabled = !extracting && !generating,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    "当前 ${formatClipTime(scrubMs)} / ${formatClipTime(sourceDurationMs)}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                                Text(
+                                    "已打点 ${markedMs.size}/${FrameExtractor.MAX_FRAMES}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                FilledTonalButton(
+                                    onClick = {
+                                        if (markedMs.size >= FrameExtractor.MAX_FRAMES) {
+                                            errorText = "最多打点 ${FrameExtractor.MAX_FRAMES} 帧"
+                                            return@FilledTonalButton
+                                        }
+                                        markedMs = markedMs + scrubMs
+                                        status = "已打点 ${formatClipTime(scrubMs)}"
+                                    },
+                                    enabled = !extracting && !generating && preview != null,
+                                    modifier = Modifier.weight(1f),
+                                ) { Text("打点取帧", maxLines = 1) }
+                                OutlinedButton(
+                                    onClick = { markedMs = emptyList() },
+                                    enabled = markedMs.isNotEmpty() && !extracting && !generating,
+                                    modifier = Modifier.weight(1f),
+                                ) { Text("清空打点", maxLines = 1) }
+                            }
+                            if (markedMs.isNotEmpty()) {
+                                Text(
+                                    "打点列表（按时间顺序取帧，点 × 移除）",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    markedMs.forEachIndexed { index, ms ->
+                                        MarkedPointChip(
+                                            index = index + 1,
+                                            timeMs = ms,
+                                            onRemove = { markedMs = markedMs.filterIndexed { i, _ -> i != index } },
+                                        )
+                                    }
+                                }
+                                Text(
+                                    "选完后点下方「重新抽帧」生成关键帧",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        } else {
+                            Text("无法读取素材时长，请更换视频后重试", style = MaterialTheme.typography.bodySmall)
+                        }
+                    } else {
+                        Text("关键帧数量", style = MaterialTheme.typography.titleSmall)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(4, 6, 8, 12).forEach { n ->
+                                FilterChip(
+                                    selected = frameCount == n,
+                                    onClick = { frameCount = n },
+                                    label = { Text("${n} 张") },
+                                    enabled = !extracting && !generating,
+                                )
+                            }
                         }
                     }
                     if (extracting) {
@@ -410,6 +593,24 @@ internal fun TitleScreen(
                     modifier = Modifier.padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("发送关键帧给 AI", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                "关闭后只用文件名和描述生成，不上传任何画面",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = sendFrames,
+                            onCheckedChange = { sendFrames = it },
+                            enabled = !extracting && !generating,
+                        )
+                    }
                     Text("标题字数（去标点后）", style = MaterialTheme.typography.titleSmall)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(
@@ -430,7 +631,7 @@ internal fun TitleScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
                             onClick = { runGenerate(0) },
-                            enabled = !generating && !extracting && frames.isNotEmpty(),
+                            enabled = !generating && !extracting && (!sendFrames || frames.isNotEmpty()),
                             modifier = Modifier.weight(1f),
                         ) { Text("生成爆款标题", maxLines = 1) }
                         OutlinedButton(
@@ -440,8 +641,12 @@ internal fun TitleScreen(
                         ) { Text("换一批", maxLines = 1) }
                     }
                     Text(
-                        "点击生成会把 ${frames.size} 张关键帧、资源描述与文件名发送到你配置的服务商；" +
-                            "原始视频/GIF 不上传。",
+                        if (sendFrames) {
+                            "点击生成会把 ${frames.size} 张关键帧、资源描述与文件名发送到你配置的服务商；" +
+                                "原始视频/GIF 不上传。"
+                        } else {
+                            "点击生成只会把资源描述与文件名发送到你配置的服务商；不上传任何画面。"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -571,6 +776,38 @@ private fun FrameThumbnail(file: File, onClick: () -> Unit) {
                 .clickable(onClick = onClick),
         )
     }
+}
+
+/** 已打点的可删除标签：序号 + 时间点 */
+@Composable
+private fun MarkedPointChip(index: Int, timeMs: Long, onRemove: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(MaterialTheme.colorScheme.secondaryContainer)
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            "$index · ${formatClipTime(timeMs)}",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSecondaryContainer,
+        )
+        IconButton(onClick = onRemove, modifier = Modifier.size(24.dp)) {
+            Icon(
+                Icons.Filled.Close,
+                contentDescription = "移除打点",
+                modifier = Modifier.size(14.dp),
+                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+            )
+        }
+    }
+}
+
+/** 时间轴显示：mm:ss */
+private fun formatClipTime(ms: Long): String {
+    val totalSec = ms / 1000L
+    return String.format(java.util.Locale.US, "%02d:%02d", totalSec / 60L, totalSec % 60L)
 }
 
 private const val TITLE_MAX = 200

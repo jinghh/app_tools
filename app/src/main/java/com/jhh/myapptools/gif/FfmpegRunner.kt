@@ -4,6 +4,7 @@ import com.arthenica.ffmpegkit.FFmpegKit
 import com.arthenica.ffmpegkit.LogCallback
 import com.arthenica.ffmpegkit.ReturnCode
 import com.arthenica.ffmpegkit.StatisticsCallback
+import java.io.File
 import java.util.Locale
 import java.util.concurrent.CountDownLatch
 
@@ -90,6 +91,34 @@ internal object FfmpegRunner {
         FFmpegKit.cancel()
     }
 
+    /**
+     * 探测素材时长（毫秒），供 MediaMetadataRetriever 读不到时兜底。
+     * 两级：① 读 header 的 `Duration:` 行，秒级、覆盖 mkv/webm/avi 等容器；
+     * ② GIF 等无时长元数据的，完整解到 null 取最后 `time=`（GIF 通常很短）。
+     * 读不到返回 0。
+     */
+    fun probeDurationMs(file: File): Long {
+        val header = FFmpegKit.executeWithArguments(
+            arrayOf("-hide_banner", "-i", file.path, "-frames:v", "0", "-f", "null", "-"),
+        ).allLogsAsString.orEmpty()
+        DURATION_REGEX.find(header)?.let { m ->
+            val (h, min, s) = m.destructured
+            return h.toLong() * 3600_000L + min.toLong() * 60_000L + (s.toDouble() * 1000.0).toLong()
+        }
+
+        // GIF 的 Duration 常为 N/A，完整解码一遍取最终时间戳；素材短，代价可接受
+        val decoded = FFmpegKit.executeWithArguments(
+            arrayOf("-hide_banner", "-i", file.path, "-f", "null", "-"),
+        ).allLogsAsString.orEmpty()
+        var lastMs = 0L
+        PROGRESS_REGEX.findAll(decoded).forEach { m ->
+            val (h, min, s) = m.destructured
+            lastMs = h.toLong() * 3600_000L + min.toLong() * 60_000L + (s.toDouble() * 1000.0).toLong()
+        }
+        return lastMs
+    }
+
+    private val DURATION_REGEX = Regex("""Duration:\s*(\d+):(\d{2}):(\d{2}(?:\.\d+)?)""")
     private val PROGRESS_REGEX = Regex("""time=(\d+):(\d{2}):(\d{2}\.\d+)""")
 
     /** 解析 ffmpeg 进度行中的 time= 字段，返回 0..1 的进度；解析失败返回 null */

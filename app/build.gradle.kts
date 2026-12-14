@@ -14,9 +14,9 @@ android {
         // minSdk 24 与 ffmpeg-kit / yt-dlp-android 维护分支要求对齐；两者均只发布 64 位 ABI
         minSdk = 24
         targetSdk = 35
-        // 0.3.0：应用内登录自动获取 Cookie、下载与工具页 UI 重构、全新应用图标
-        versionCode = 12
-        versionName = "0.3.0"
+        // 0.4.0：爆款标题支持关闭发送画面、拖动预览打点自定义抽帧；视频压缩倍速逻辑修正
+        versionCode = 13
+        versionName = "0.4.0"
 
         ndk {
             // 只保留 arm64-v8a（近几年真实手机均为此架构）。

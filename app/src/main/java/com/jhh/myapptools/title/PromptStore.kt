@@ -8,7 +8,8 @@ import android.content.Context
  * 占位符（会被实际值替换，用户编辑时请保留）：
  * - {{FILE_LINE}}  原视频标题/文件名那一行（无文件名时为空）
  * - {{DESCRIPTION}} 用户补充描述
- * - {{FRAME_COUNT}} 关键帧张数
+ * - {{FRAME_LINE}} 关键帧说明整行：有帧时为张数提示，未发送帧时为文字提示（推荐）
+ * - {{FRAME_COUNT}} 关键帧张数（兼容旧模板）
  * - {{MIN_CHARS}} / {{MAX_CHARS}} 字数范围
  * - {{FIX_SECTION}} 字数不达标时的重写要求（首次生成时为空）
  * - {{OUTPUT_LINE}} 输出格式要求（含首次/重写的差异）
@@ -19,7 +20,7 @@ internal object PromptDefaults {
 
 【素材】
 {{FILE_LINE}}用户补充描述：{{DESCRIPTION}}
-关键帧共 {{FRAME_COUNT}} 张，按时间顺序排列。
+{{FRAME_LINE}}
 
 【什么样的标题合格】
 1. 有具体的东西：数字、物件、动作、场景、结果，至少出现一个；不要通篇抽象情绪词。
@@ -53,7 +54,7 @@ internal object PromptDefaults {
 {{FIX_SECTION}}{{OUTPUT_LINE}}{{ROUND_LINE}}"""
 
     val PLACEHOLDERS: List<String> = listOf(
-        "{{FILE_LINE}}", "{{DESCRIPTION}}", "{{FRAME_COUNT}}",
+        "{{FILE_LINE}}", "{{DESCRIPTION}}", "{{FRAME_LINE}}", "{{FRAME_COUNT}}",
         "{{MIN_CHARS}}", "{{MAX_CHARS}}", "{{FIX_SECTION}}",
         "{{OUTPUT_LINE}}", "{{ROUND_LINE}}",
     )

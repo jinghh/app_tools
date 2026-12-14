@@ -34,7 +34,7 @@ class VideoCompressor {
     fun compress(
         input: File,
         targetBytes: Long,
-        /** 倍速（1.0 = 原速）。>1 缩短时长，体积约按倍数缩小、画质基本不损 */
+        /** 倍速（1.0 = 原速）。>1 缩短时长、体积约按倍数缩小；码率不变，画质略降 */
         speed: Float = 1f,
         onEvent: (VideoCompressEvent) -> Unit,
     ) {
@@ -47,10 +47,10 @@ class VideoCompressor {
         }
         val safeSpeed = speed.coerceIn(1f, MAX_SPEED)
         val durationSec = info.durationMs / 1000.0
-        // 倍速后的实际时长：码率必须按它算，否则目标大小会算错（会偏小一半）
+        // 倍速后的实际时长：仅用于进度分母和结果时长展示；码率按原始时长算，倍速让体积自然缩小
         val effectiveSec = durationSec / safeSpeed
 
-        val ladder = buildLadder(targetBytes, effectiveSec, info.width, safeSpeed)
+        val ladder = buildLadder(targetBytes, durationSec, info.width, safeSpeed)
         val outDir = File(input.parentFile, "video-compress-out").apply { mkdirs() }
         // 清掉上一次（可能被中断/取消）残留的 round_*.mp4，否则会一直堆积占空间
         outDir.listFiles()?.forEach { cleanup(it) }
@@ -204,7 +204,7 @@ class VideoCompressor {
     ): Array<String> {
         val filters = buildList {
             attempt.maxWidth?.let { add("scale=min(iw\\,$it):-2") }
-            // setpts 只改时间戳、不丢帧 → 时长缩短、帧数不变，因此画质基本不损。
+            // setpts 只改时间戳、不丢帧 → 时长缩短、帧数不变；码率按原速算，每帧比特减少故画质略降。
             // 必须放在 fps 之前：fps 要在"已经加速后"的时间轴上抽帧才符合预期。
             if (speed > 1.01f) add("setpts=PTS/${trimFloat(speed)}")
             attempt.fps?.let { add("fps=$it") }
@@ -260,12 +260,13 @@ class VideoCompressor {
      */
     private fun buildLadder(
         targetBytes: Long,
-        /** 倍速后的实际时长（体积 ≈ 码率 × 该时长） */
+        /** 原始时长：码率按原速算，倍速只让输出时长/体积按比例缩小，不参与码率决策 */
         durationSec: Double,
         srcWidth: Int,
         speed: Float,
     ): List<Attempt> {
         // 目标总码率（kbps）；留 5% 给容器/封装开销
+        // 按原始时长算：倍速后时长缩短而码率不变，输出体积 ≈ 目标 / 倍速，通常首轮即达标
         val totalKbps = (targetBytes * 8.0 * 0.95 / durationSec / 1000.0).toInt()
 
         // 注意括号：先除再夹取值区间。写成 `totalKbps / 8.coerceIn(...)` 会被解析成
@@ -273,8 +274,8 @@ class VideoCompressor {
         val audioFull = (totalKbps / 8).coerceIn(48, 128)
         val videoFull = (totalKbps - audioFull).coerceAtLeast(MIN_VIDEO_KBPS)
 
-        // 倍速由用户显式选择，只在文案上标注；**不参与阶梯决策**
-        // （自动加速会让用户措手不及——内容被改了却没人告知）
+        // 倍速由用户显式选择，只影响输出时长/体积与文案标注；**不参与码率阶梯决策**
+        // （码率基数已按原始时长算好，倍速后体积自然缩小，达标首轮即停，不会抬高码率）
         val prefix = if (speed > 1.01f) "${trimFloat(speed)}x 倍速 · " else ""
 
         val ladder = mutableListOf<Attempt>()
