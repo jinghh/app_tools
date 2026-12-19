@@ -32,9 +32,8 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -44,17 +43,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import com.jhh.myapptools.gif.FfmpegGifEngine
+import com.jhh.myapptools.gif.GifConvertCenter
 import com.jhh.myapptools.gif.GifToolPrefs
 import com.jhh.myapptools.util.formatBytes
-import com.jhh.myapptools.util.safeBaseName
-import com.jhh.myapptools.gif.GifEncodeEvent
-import com.jhh.myapptools.gif.GifEncodeParams
 import com.jhh.myapptools.gif.GifEncodeResult
 import com.jhh.myapptools.media.VideoMetadata
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -77,58 +71,56 @@ fun GifToolScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    // 引擎实例跨任务复用，内部状态在每次 encode 入口复位（见 GifEngine 接口约定）
-    val engine = remember { FfmpegGifEngine() }
 
-    var inputFile by remember { mutableStateOf<File?>(null) }
-    var videoInfo by remember { mutableStateOf<VideoMetadata.Info?>(null) }
+    // 任务状态全部放进程级 Center：切 tab 重建本页时从 StateFlow 还原实时进度，
+    // 退后台/锁屏由 GifConvertService 保活（详见 GifConvertCenter 注释）。
+    val state by GifConvertCenter.state.collectAsState()
+    val inputFile = state.inputFile
+    val videoInfo = state.videoInfo
+    val startSec = state.startSec
+    val endSec = state.endSec
+    val fps = state.fps
+    val width = state.width
+    val maxColors = state.maxColors
+    val dither = state.dither
+    val running = state.running
+    val progress = state.fraction
+    val stage = state.stage
+    val result = state.result
+    val errorText = state.errorText
+    val diagnostics = state.diagnostics
+    val logs = state.logs
+    val ffmpegCommand = state.ffmpegCommand
 
-    // 参数记忆（P2-11）：从上次使用的值恢复；任何调整立即写回
+    // 参数记忆（P2-11）：首次进入用上次的偏好值初始化 Center；调整后立即写回偏好
     val gifPrefs = remember { GifToolPrefs(context) }
-    var startSec by remember { mutableFloatStateOf(0f) }
-    var endSec by remember { mutableFloatStateOf(0f) }
-
-    var fps by remember { mutableIntStateOf(gifPrefs.fps()) }
-    var width by remember { mutableIntStateOf(gifPrefs.width()) }
-    var maxColors by remember { mutableIntStateOf(gifPrefs.maxColors()) }
-    var dither by remember { mutableStateOf(gifPrefs.dither()) }
-
-    /** 把当前四项参数写入记忆（与预设/微调共用，保证「最后使用值」总是最新的） */
-    fun persistParams() = gifPrefs.save(fps, width, maxColors, dither)
-
-    var running by remember { mutableStateOf(false) }
-    var progress by remember { mutableFloatStateOf(0f) }
-    var stage by remember { mutableStateOf("") }
-    var result by remember { mutableStateOf<GifEncodeResult?>(null) }
-    var errorText by remember { mutableStateOf<String?>(null) }
-    var diagnostics by remember { mutableStateOf<String?>(null) }
-    var logs by remember { mutableStateOf(listOf<String>()) }
-    var ffmpegCommand by remember { mutableStateOf("") }
-
-    fun appendLog(line: String) {
-        logs = (logs + line).takeLast(60)
+    LaunchedEffect(Unit) {
+        GifConvertCenter.initParamsFromPrefs(
+            fps = gifPrefs.fps(),
+            width = gifPrefs.width(),
+            maxColors = gifPrefs.maxColors(),
+            dither = gifPrefs.dither(),
+        )
     }
+
+    /**
+     * 把当前四项参数写入记忆（与预设/微调共用，保证「最后使用值」总是最新的）。
+     * 必须从 Center.state.value 读：updateParams 是同步更新 StateFlow，但本 composable
+     * 的局部 val（fps/width/...）要等下次重组才刷新，直接读会存进旧值。
+     */
+    fun persistParams() {
+        val s = GifConvertCenter.state.value
+        gifPrefs.save(s.fps, s.width, s.maxColors, s.dither)
+    }
+
+    fun appendLog(line: String) = GifConvertCenter.appendLog(line)
 
     // ---------- 接收下载模块直传的视频 ----------
 
     LaunchedEffect(preloadedVideo) {
         val file = preloadedVideo ?: return@LaunchedEffect
         val info = withContext(Dispatchers.IO) { VideoMetadata.read(file) }
-        inputFile = file
-        videoInfo = info
-        result = null
-        errorText = null
-        diagnostics = null
-        if (info != null) {
-            startSec = 0f
-            endSec = if (info.durationMs <= 30_000L) info.durationMs / 1000f else 30f
-            appendLog(
-                "已接收下载的视频：${file.name}（${info.durationMs / 1000}s " +
-                    "${info.width}x${info.height}）"
-            )
-        } else {
-            appendLog("已接收下载的视频，但无法解析元信息：${file.name}")
-        }
+        GifConvertCenter.acceptInput(file, info)
         onPreloadConsumed()
     }
 
@@ -141,30 +133,19 @@ fun GifToolScreen(
             scope.launch {
                 val copied = withContext(Dispatchers.IO) { copyVideoToCache(context, uri) }
                 if (copied == null) {
-                    errorText = "导入失败：无法读取所选文件"
+                    GifConvertCenter.setError("导入失败：无法读取所选文件")
                     return@launch
                 }
                 val info = withContext(Dispatchers.IO) { VideoMetadata.read(copied) }
-                inputFile = copied
-                videoInfo = info
-                result = null
-                errorText = null
-                diagnostics = null
-                if (info != null) {
-                    // 文档 2.3 规则：<=30s 全片；>30s 默认前 30s
-                    startSec = 0f
-                    endSec = if (info.durationMs <= 30_000L) {
-                        info.durationMs / 1000f
-                    } else {
-                        30_000f / 1000f
-                    }
-                    appendLog(
+                GifConvertCenter.acceptInput(copied, info)
+                appendLog(
+                    if (info != null) {
                         "导入成功：${copied.name}（${info.durationMs / 1000}s " +
                             "${info.width}x${info.height}）"
-                    )
-                } else {
-                    appendLog("导入成功但无法解析视频元信息")
-                }
+                    } else {
+                        "导入成功但无法解析视频元信息"
+                    }
+                )
             }
         }
     }
@@ -217,99 +198,7 @@ fun GifToolScreen(
         }
     }
 
-    fun startEncode() {
-        val input = inputFile ?: return
-        if (videoInfo == null) return
-        val startMs = (startSec * 1000).toLong()
-        val durationMs = ((endSec - startSec) * 1000).toLong()
-        if (durationMs <= 0L) {
-            errorText = "片段时长必须大于 0 秒"
-            return
-        }
-
-        val outDir = File(context.cacheDir, "gif-output").apply { mkdirs() }
-        // 产物沿用视频文件名（去掉原扩展名），供后续「爆款标题」页读取原视频标题作为上下文
-        val outFile = uniqueFile(outDir, "${safeBaseName(input.name)}.gif")
-        val params = GifEncodeParams(
-            startMs = startMs,
-            durationMs = durationMs,
-            fps = fps,
-            width = width,
-            maxColors = maxColors,
-            dither = dither,
-        )
-
-        ffmpegCommand = FfmpegGifEngine.buildArgs(
-            input, outFile, params, startMs / 1000.0, durationMs / 1000.0
-        ).joinToString(" ")
-
-        running = true
-        progress = 0f
-        stage = "准备中"
-        result = null
-        errorText = null
-        diagnostics = null
-        appendLog("开始编码：ffmpeg fps=$fps 宽=${width}px 片段=${durationMs}ms")
-
-        // 引擎回调可能在任意线程；用 Channel 汇回主线程协程处理
-        val events = Channel<GifEncodeEvent>(Channel.UNLIMITED)
-        scope.launch {
-            withContext(Dispatchers.IO) {
-                try {
-                    engine.encode(input, outFile, params) { events.trySend(it) }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    // 兜底：原生库缺失（如 32 位设备无 ffmpeg .so）等异常不得崩溃
-                    events.trySend(
-                        GifEncodeEvent.Failure(
-                            "引擎异常：${e.message ?: e.javaClass.simpleName}",
-                            e.stackTraceToString(),
-                        )
-                    )
-                } finally {
-                    events.close()
-                }
-            }
-        }
-        scope.launch {
-            for (event in events) {
-                when (event) {
-                    is GifEncodeEvent.Progress -> {
-                        progress = event.fraction
-                        stage = event.stage
-                    }
-
-                    is GifEncodeEvent.Success -> {
-                        running = false
-                        progress = 1f
-                        stage = "完成"
-                        result = event.result
-                        appendLog(
-                            "完成：${formatBytes(event.result.bytes)}，" +
-                                "${event.result.frameCount} 帧，" +
-                                "${event.result.width}x${event.result.height}，" +
-                                "耗时 ${event.result.elapsedMs}ms"
-                        )
-                    }
-
-                    is GifEncodeEvent.Failure -> {
-                        running = false
-                        stage = "失败"
-                        errorText = event.error
-                        diagnostics = event.diagnostics
-                        appendLog("失败：${event.error}")
-                    }
-
-                    GifEncodeEvent.Cancelled -> {
-                        running = false
-                        stage = "已取消"
-                        appendLog("已取消")
-                    }
-                }
-            }
-        }
-    }
+    fun startEncode() = GifConvertCenter.startEncode(context)
 
     // ---------- UI ----------
 
@@ -390,7 +279,7 @@ fun GifToolScreen(
                     Text("起点：${startSec.toInt()}s", style = MaterialTheme.typography.bodyMedium)
                     Slider(
                         value = startSec.coerceIn(0f, (endSec - 1f).coerceAtLeast(0f)),
-                        onValueChange = { startSec = it },
+                        onValueChange = { GifConvertCenter.updateParams(startSec = it) },
                         valueRange = 0f..durationSec,
                         enabled = !running,
                         modifier = Modifier.fillMaxWidth(),
@@ -399,9 +288,11 @@ fun GifToolScreen(
                     Slider(
                         value = endSec.coerceIn(0f, durationSec),
                         onValueChange = { value ->
-                            endSec = value
-                                .coerceAtLeast(startSec + 1f)
-                                .coerceAtMost(durationSec)
+                            GifConvertCenter.updateParams(
+                                endSec = value
+                                    .coerceAtLeast(startSec + 1f)
+                                    .coerceAtMost(durationSec)
+                            )
                         },
                         valueRange = 0f..durationSec,
                         enabled = !running,
@@ -438,10 +329,12 @@ fun GifToolScreen(
                         FilterChip(
                             selected = false,
                             onClick = {
-                                fps = preset.fps
-                                width = preset.width
-                                maxColors = preset.maxColors
-                                dither = preset.dither
+                                GifConvertCenter.updateParams(
+                                    fps = preset.fps,
+                                    width = preset.width,
+                                    maxColors = preset.maxColors,
+                                    dither = preset.dither,
+                                )
                                 persistParams()
                             },
                             enabled = !running,
@@ -455,21 +348,21 @@ fun GifToolScreen(
                     options = listOf(6, 8, 10, 12, 15, 20),
                     current = fps,
                     enabled = !running,
-                ) { fps = it; persistParams() }
+                ) { GifConvertCenter.updateParams(fps = it); persistParams() }
 
                 ChipRow(
                     label = "输出宽度 px（保持宽高比，不放大）",
                     options = listOf(240, 320, 360, 480, 640),
                     current = width,
                     enabled = !running,
-                ) { width = it; persistParams() }
+                ) { GifConvertCenter.updateParams(width = it); persistParams() }
 
                 ChipRow(
                     label = "调色板颜色数（压缩模块将按此级联降参）",
                     options = listOf(256, 128, 64, 32),
                     current = maxColors,
                     enabled = !running,
-                ) { maxColors = it; persistParams() }
+                ) { GifConvertCenter.updateParams(maxColors = it); persistParams() }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -478,7 +371,7 @@ fun GifToolScreen(
                     Text("Bayer 抖动", style = MaterialTheme.typography.bodyMedium)
                     Switch(
                         checked = dither,
-                        onCheckedChange = { dither = it; persistParams() },
+                        onCheckedChange = { GifConvertCenter.updateParams(dither = it); persistParams() },
                         enabled = !running,
                     )
                 }
@@ -499,7 +392,7 @@ fun GifToolScreen(
                 ) { Text("开始转换") }
                 if (running) {
                     OutlinedButton(
-                        onClick = { engine.cancel() },
+                        onClick = { GifConvertCenter.cancel() },
                         modifier = Modifier.fillMaxWidth(),
                     ) { Text("取消（放弃等待）") }
                 }

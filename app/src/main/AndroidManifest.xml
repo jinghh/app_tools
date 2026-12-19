@@ -90,6 +90,11 @@
             android:name=".download.DownloadService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+        <!-- GIF 转换前台服务：转码在切 tab / 退后台 / 锁屏时不中断 -->
+        <service
+            android:name=".gif.GifConvertService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
     </application>
 
 </manifest>
