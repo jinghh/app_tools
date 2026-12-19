@@ -92,6 +92,29 @@ internal object FfmpegRunner {
     }
 
     /**
+     * 探测文件实际包含的音频/视频轨。合并后用它校验产物确实带声音——
+     * FFmpegKit 返回成功只代表命令执行完，不代表 -map 到的音频流真的写进了输出。
+     *
+     * 用 `-i` 读 header（`-frames:v 0` 禁止解码）即可，解析 ffmpeg 打印的
+     * `Stream #x:y: Audio:` / `Video:` 行，秒级、不读完整媒体。
+     */
+    fun probeStreams(file: File): StreamProbe {
+        val logs = FFmpegKit.executeWithArguments(
+            arrayOf("-hide_banner", "-i", file.path, "-frames:v", "0", "-f", "null", "-"),
+        ).allLogsAsString.orEmpty()
+        return StreamProbe(
+            hasVideo = STREAM_VIDEO_REGEX.containsMatchIn(logs),
+            hasAudio = STREAM_AUDIO_REGEX.containsMatchIn(logs),
+            raw = logs,
+        )
+    }
+
+    data class StreamProbe(val hasVideo: Boolean, val hasAudio: Boolean, val raw: String)
+
+    private val STREAM_VIDEO_REGEX = Regex("""Stream #\d+:\d+[^\n]*?: Video:""")
+    private val STREAM_AUDIO_REGEX = Regex("""Stream #\d+:\d+[^\n]*?: Audio:""")
+
+    /**
      * 探测素材时长（毫秒），供 MediaMetadataRetriever 读不到时兜底。
      * 两级：① 读 header 的 `Duration:` 行，秒级、覆盖 mkv/webm/avi 等容器；
      * ② GIF 等无时长元数据的，完整解到 null 取最后 `time=`（GIF 通常很短）。

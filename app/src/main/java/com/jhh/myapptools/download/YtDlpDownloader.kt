@@ -1,6 +1,7 @@
 package com.jhh.myapptools.download
 
 import android.content.Context
+import com.jhh.myapptools.gif.FfmpegRunner
 import dev.ffmpegkit_maintained.ytdlp.DownloadProgressCallback
 import dev.ffmpegkit_maintained.ytdlp.LogCallback
 import dev.ffmpegkit_maintained.ytdlp.YtDlp
@@ -139,21 +140,38 @@ class YtDlpDownloader(private val context: Context) {
 
                 is DownloadEvent.Failure -> {
                     // 格式选择器落空：B 站等 DASH 站点没有「单一格式」可给 -f b 挑。
-                    // 换用 yt-dlp 默认的「最佳视频流 + 最佳音频流 / 单一最佳」再试一次；
-                    // 只降级一次、不占网络重试名额，避免无限循环。
+                    // 内嵌 yt-dlp 无 ffmpeg 无法合并分离流，改由 App 自带 FFmpegKit 完成：
+                    // 分别下最佳视频流与最佳音频流，再 -c copy 合成一个 mp4。只走一次。
                     if (!formatFallbackUsed && isFormatNotAvailable(terminal)) {
                         formatFallbackUsed = true
-                        // 第一次尝试可能留下分离流/半成品；格式都换了，续传没意义，
-                        // 不清掉的话 runOnce 会按 mtime 把旧文件误当成本次结果
+                        // 第一次尝试可能留下半成品；格式都换了，续传没意义
                         clear(context)
-                        activeRequest = buildRequest(FALLBACK_FORMAT)
-                        onEvent(DownloadEvent.Stage("当前格式不可用，改用兼容格式重试…"))
-                        onEvent(
-                            DownloadEvent.Log(
-                                "兼容格式允许音视频分离流；内嵌环境无 ffmpeg 时产物可能不含声音"
-                            )
-                        )
-                        continue
+                        onEvent(DownloadEvent.Stage("该站点音视频分离，正在分别下载并合并…"))
+                        when (val merged = downloadAndMergeSeparated(url, cookiePath, onEvent)) {
+                            is DownloadEvent.Downloaded -> {
+                                // 与常规成功路径一致：把成品移出 cacheDir，避免「清理缓存」时无声丢失
+                                val saved = runCatching { moveToFinalDir(merged.file, context) }
+                                    .getOrDefault(merged.file)
+                                runCatching { resumeMarker.delete() }
+                                onEvent(DownloadEvent.Downloaded(saved))
+                                return
+                            }
+                            is DownloadEvent.Cancelled -> {
+                                onEvent(DownloadEvent.Cancelled)
+                                return
+                            }
+                            is DownloadEvent.Failure -> {
+                                // B 方案的目标是「可播放且有声音的 mp4」。合并失败时不再
+                                // 静默退化为无声视频冒充成功——那正是用户遇到的现象。
+                                // 如实上报失败，让用户看到原因（诊断信息里有 ffmpeg 日志）。
+                                onEvent(merged)
+                                return
+                            }
+                            else -> {
+                                onEvent(merged)
+                                return
+                            }
+                        }
                     }
                     attempt++
                     if (attempt <= MAX_AUTO_RETRIES && isTransientNetworkError(terminal)) {
@@ -194,10 +212,169 @@ class YtDlpDownloader(private val context: Context) {
     }
 
     /**
+     * DASH 站点（B 站等）音视频分离：分别下最佳视频流与最佳音频流，再用 App 自带 FFmpegKit
+     * 以 `-c copy` 合成一个 mp4，绕开内嵌 yt-dlp 无 ffmpeg 无法合并的限制。
+     *
+     * 视频/音频各落到独立子目录，避免同标题不同扩展名互相混淆；成功后清理临时文件。
+     * 任一步取消立即返回；任一步失败都返回 Failure（不再静默产出无声视频），
+     * 合并后还会校验产物确实含视频轨与音频轨。
+     */
+    private fun downloadAndMergeSeparated(
+        url: String,
+        cookiePath: String?,
+        onEvent: (DownloadEvent) -> Unit,
+    ): DownloadEvent {
+        val base = File(outDir(context), SEPARATE_DIR)
+        val videoDir = File(base, "video").apply { mkdirs() }
+        val audioDir = File(base, "audio").apply { mkdirs() }
+        // 清掉上一次残留，避免把旧文件当成本次结果
+        listOf(videoDir, audioDir).forEach { dir ->
+            dir.listFiles()?.forEach { runCatching { it.delete() } }
+        }
+
+        fun buildStreamRequest(format: String, dir: File): YtDlpRequest {
+            val r = YtDlpRequest(url)
+                .addOption("--no-playlist")
+                .addOption("--no-warnings")
+                .addOption("-f", format)
+                .setOutputTemplate(File(dir, OUTPUT_TEMPLATE).absolutePath)
+            cookiePath?.takeIf { it.isNotBlank() }?.let { r.addOption("--cookies", it) }
+            return r
+        }
+
+        fun cleanup() {
+            listOf(videoDir, audioDir).forEach { dir ->
+                dir.listFiles()?.forEach { runCatching { it.delete() } }
+            }
+            runCatching { base.delete() }
+        }
+
+        // 1. 视频流
+        onEvent(DownloadEvent.Stage("下载视频流…"))
+        val videoResult = runOnce(buildStreamRequest(VIDEO_STREAM_FORMAT, videoDir), onEvent, videoDir)
+        logMerge("视频流结果=${videoResult.javaClass.simpleName}")
+        if (videoResult is DownloadEvent.Cancelled) { cleanup(); return videoResult }
+        val video = (videoResult as? DownloadEvent.Downloaded)?.file
+        if (video == null) {
+            val diag = (videoResult as? DownloadEvent.Failure)?.diagnostics
+            logMerge("视频流失败：${diag?.take(500) ?: "未匹配到文件"}")
+            cleanup()
+            return DownloadEvent.Failure(
+                "视频流下载失败",
+                diag,
+                FailureReason.UNKNOWN,
+            )
+        }
+        logMerge("视频流文件=${video.name} size=${video.length()}")
+        if (cancelled) { cleanup(); return DownloadEvent.Cancelled }
+
+        // 2. 音频流（缺失则如实报错，不再退化为无声视频）
+        onEvent(DownloadEvent.Stage("下载音频流…"))
+        val audioResult = runOnce(buildStreamRequest(AUDIO_STREAM_FORMAT, audioDir), onEvent, audioDir)
+        logMerge("音频流结果=${audioResult.javaClass.simpleName}")
+        if (audioResult is DownloadEvent.Cancelled) { cleanup(); return audioResult }
+        val audio = (audioResult as? DownloadEvent.Downloaded)?.file
+        if (audio == null) {
+            val diag = (audioResult as? DownloadEvent.Failure)?.diagnostics
+            logMerge("音频流失败：${diag?.take(500) ?: "未匹配到文件"}")
+            cleanup()
+            return DownloadEvent.Failure(
+                "未找到音频流（该视频可能无声音）",
+                diag,
+                FailureReason.UNKNOWN,
+            )
+        }
+        logMerge("音频流文件=${audio.name} size=${audio.length()}")
+        if (cancelled) { cleanup(); return DownloadEvent.Cancelled }
+
+        // 3. FFmpeg 合并：优先 -c copy（秒级、不损画质）；失败则音频重编码再试一次。
+        val outputName = video.name.substringBeforeLast('.', video.name) + ".mp4"
+        val merged = File(outDir(context), outputName)
+        onEvent(DownloadEvent.Stage("合并音视频…"))
+
+        val copyArgs = arrayOf(
+            "-y",
+            "-i", video.path,
+            "-i", audio.path,
+            "-c", "copy",
+            "-map", "0:v:0",
+            "-map", "1:a:0",
+            "-movflags", "+faststart",
+            merged.path,
+        )
+        var outcome = FfmpegRunner.run(copyArgs, totalSec = 1.0, onProgress = {})
+        var allLogs = outcomeLogs(outcome)
+        logMerge("-c copy 结果=${outcome.javaClass.simpleName} 日志尾部=${allLogs.takeLast(600)}")
+
+        // -c copy 成功但产物没音轨（例如音频 codec 无法直接进 mp4），改用音频重编码兜底
+        var probe = if (merged.exists() && merged.length() > 0L) FfmpegRunner.probeStreams(merged)
+            else FfmpegRunner.StreamProbe(false, false, "")
+        logMerge("-c copy 产物探测：video=${probe.hasVideo} audio=${probe.hasAudio}")
+        if (outcome !is FfmpegRunner.Outcome.Success || !probe.hasAudio) {
+            if (cancelled) { runCatching { merged.delete() }; cleanup(); return DownloadEvent.Cancelled }
+            onEvent(DownloadEvent.Log("-c copy 未得到有声产物，尝试音频重编码合并…"))
+            runCatching { merged.delete() }
+            val reEncodeArgs = arrayOf(
+                "-y",
+                "-i", video.path,
+                "-i", audio.path,
+                "-c:v", "copy",
+                "-c:a", "aac",
+                "-b:a", "192k",
+                "-map", "0:v:0",
+                "-map", "1:a:0",
+                "-movflags", "+faststart",
+                merged.path,
+            )
+            outcome = FfmpegRunner.run(reEncodeArgs, totalSec = 1.0, onProgress = {})
+            allLogs += "\n[reencode]\n" + outcomeLogs(outcome)
+            probe = if (merged.exists() && merged.length() > 0L) FfmpegRunner.probeStreams(merged)
+                else FfmpegRunner.StreamProbe(false, false, "")
+            logMerge("重编码结果=${outcome.javaClass.simpleName} 探测：video=${probe.hasVideo} audio=${probe.hasAudio} 日志尾部=${allLogs.takeLast(600)}")
+        }
+
+        if (cancelled) { runCatching { merged.delete() }; cleanup(); return DownloadEvent.Cancelled }
+
+        val ok = outcome is FfmpegRunner.Outcome.Success &&
+            merged.exists() && merged.length() > 0L && probe.hasVideo && probe.hasAudio
+        if (!ok) {
+            // 不再静默产出无声视频冒充成功：明确报错，让调用方与用户知道这次没有声音
+            cleanup()
+            return DownloadEvent.Failure(
+                "音视频合并失败（未能产生带声音的成品）",
+                allLogs.takeLast(1500),
+                FailureReason.UNKNOWN,
+            )
+        }
+
+        cleanup()
+        onEvent(DownloadEvent.Log("音视频已合并为 ${merged.name}（含视频与音频）"))
+        return DownloadEvent.Downloaded(merged)
+    }
+
+    /** 把 FFmpegKit 的关键结果/错误日志汇总，便于诊断信息面板与 logcat 取证 */
+    private fun outcomeLogs(outcome: FfmpegRunner.Outcome): String = when (outcome) {
+        is FfmpegRunner.Outcome.Success -> "success in ${outcome.elapsedMs}ms"
+        is FfmpegRunner.Outcome.Cancelled -> "cancelled"
+        is FfmpegRunner.Outcome.Error -> "exit=${outcome.exitCode}\n${outcome.logs}"
+    }
+
+    /** 合并链路专用 logcat 标记：UI 的 Stage/Log 只进界面状态，不进 logcat，排查必须靠这条 */
+    private fun logMerge(message: String) {
+        android.util.Log.w("YtDlpMerge", message)
+    }
+
+    /**
      * 执行一次下载尝试。**不发射**终态事件，把它返回给调用方——
      * 这样调用方（[download]）可以先判断是否值得自动重试，再决定是否把失败呈现给用户。
+     *
+     * @param outputDir 成品所在目录；常规下载用 [outDir]，分离流下载用各自子目录以免混淆
      */
-    private fun runOnce(request: YtDlpRequest, onEvent: (DownloadEvent) -> Unit): DownloadEvent {
+    private fun runOnce(
+        request: YtDlpRequest,
+        onEvent: (DownloadEvent) -> Unit,
+        outputDir: File = outDir(context),
+    ): DownloadEvent {
         return try {
             val future = YtDlp.executeDebug(
                 request,
@@ -215,7 +392,7 @@ class YtDlpDownloader(private val context: Context) {
                 val friendly = friendlyMessage(diag, response.exitCode)
                 return DownloadEvent.Failure(friendly.message, diag, friendly.reason)
             }
-            val file = outDir(context).listFiles()
+            val file = outputDir.listFiles()
                 // .part 是没写完的半成品，绝不能当成本次结果挑走
                 ?.filter { it.isFile && it.length() > 0L && !it.name.endsWith(PART_SUFFIX) }
                 // 多个视频时取**第一个**（下载顺序 = mtime 升序），而不是最新那个。
@@ -258,6 +435,8 @@ class YtDlpDownloader(private val context: Context) {
     fun cancel() {
         cancelled = true
         currentFuture?.cancel(true)
+        // 分离流合并阶段跑的是 FFmpegKit；其 cancel 是进程级静态调用，这里一并触发
+        FfmpegRunner.cancel()
     }
 
     private fun collect(line: String?, onEvent: (DownloadEvent) -> Unit) {
@@ -403,11 +582,12 @@ class YtDlpDownloader(private val context: Context) {
         /** 主格式：单一最佳（X 通常为单一 mp4），不依赖外部 ffmpeg 做音视频合并 */
         private const val DEFAULT_FORMAT = "b"
 
-        /**
-         * 降级格式：yt-dlp 默认写法「最佳视频流 + 最佳音频流 / 单一最佳」，
-         * 允许 DASH 分离流。内嵌环境若无 ffmpeg，合并会被跳过，但至少能拿到视频流。
-         */
-        private const val FALLBACK_FORMAT = "bv*+ba/b"
+        /** DASH 分离流：分别取最佳视频流、最佳音频流，交给 App 自带 FFmpeg 合并 */
+        private const val VIDEO_STREAM_FORMAT = "bv*"
+        private const val AUDIO_STREAM_FORMAT = "ba"
+
+        /** 分离流临时子目录名（位于 outDir 下） */
+        private const val SEPARATE_DIR = "separate"
 
         private val FORMAT_UNAVAILABLE_PATTERN = Regex(
             "requested format is not available",
