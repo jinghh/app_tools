@@ -61,9 +61,6 @@ import java.util.Locale
 @Composable
 fun GifToolScreen(
     modifier: Modifier = Modifier,
-    /** 由下载模块直传的视频（已在私有目录，无需再经 SAF 导入） */
-    preloadedVideo: File? = null,
-    onPreloadConsumed: () -> Unit = {},
     /** 把转换结果直传给「GIF 压缩」页（免去手动保存再导入） */
     onSendToCompress: (File) -> Unit = {},
     /** GIF 结果 → 独立的「爆款标题」页 */
@@ -115,16 +112,10 @@ fun GifToolScreen(
 
     fun appendLog(line: String) = GifConvertCenter.appendLog(line)
 
-    // ---------- 接收下载模块直传的视频 ----------
-
-    LaunchedEffect(preloadedVideo) {
-        val file = preloadedVideo ?: return@LaunchedEffect
-        val info = withContext(Dispatchers.IO) { VideoMetadata.read(file) }
-        GifConvertCenter.acceptInput(file, info)
-        onPreloadConsumed()
-    }
-
     // ---------- SAF 导入 ----------
+    // 下载/压缩直传的视频由 MainActivity 点击时直接调用 GifConvertCenter.acceptInputAsync，
+    // 不再经由本页的 LaunchedEffect(preloadedVideo) 中转（该 effect 在切页重建时可能不触发，
+    // 导致界面残留上一个视频）。
 
     val pickVideoLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()

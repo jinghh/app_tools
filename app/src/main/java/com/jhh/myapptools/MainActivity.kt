@@ -35,6 +35,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import com.jhh.myapptools.ai.ui.AiSettingsActivity
 import com.jhh.myapptools.download.UrlExtractor
+import com.jhh.myapptools.gif.GifConvertCenter
 import com.jhh.myapptools.title.ui.TitleActivity
 import com.jhh.myapptools.title.ui.TitleScreen
 import com.jhh.myapptools.ui.DownloadScreen
@@ -135,8 +136,9 @@ private fun MainScreen(
     LaunchedEffect(requestedTab) { tab = requestedTab }
 
     // ---------- 跨页签直传（免去手动保存再导入）----------
-    /** 下载 / 压缩的产物 → 转 GIF */
-    var pendingVideo by remember { mutableStateOf<File?>(null) }
+    // 下载 / 压缩产物 → 转 GIF：直接命令式写入 GifConvertCenter（进程级单例），
+    // 不用「UI state 中转 + GifToolScreen 的 LaunchedEffect 异步接收」——后者依赖 effect
+    // key 检测，切页重建时可能不触发，导致 GIF 页残留上一个视频。
     /** 转 GIF 的产物 → GIF 压缩 */
     var pendingGif by remember { mutableStateOf<File?>(null) }
     /** 下载的产物 → 视频压缩 */
@@ -254,7 +256,7 @@ private fun MainScreen(
                 autoDownloadUrl = autoDownloadUrl,
                 onAutoDownloadConsumed = { autoDownloadUrl = null },
                 onSendToGif = { file ->
-                    pendingVideo = file
+                    GifConvertCenter.acceptInputAsync(file)
                     tab = MainActivity.TAB_GIF
                 },
                 onSendToCompress = { file ->
@@ -266,8 +268,6 @@ private fun MainScreen(
 
             MainActivity.TAB_GIF -> GifToolScreen(
                 modifier = Modifier.padding(padding),
-                preloadedVideo = pendingVideo,
-                onPreloadConsumed = { pendingVideo = null },
                 onSendToCompress = { file ->
                     pendingGif = file
                     tab = MainActivity.TAB_COMPRESS
@@ -300,9 +300,9 @@ private fun MainScreen(
                 modifier = Modifier.padding(padding),
                 preloadedVideo = pendingCompressVideo,
                 onPreloadConsumed = { pendingCompressVideo = null },
-                // 压缩结果 → 转 GIF：与「下载 → 转 GIF」同一套 pendingVideo 中转
+                // 压缩结果 → 转 GIF：与「下载 → 转 GIF」同一套命令式直传
                 onSendToGif = { file ->
-                    pendingVideo = file
+                    GifConvertCenter.acceptInputAsync(file)
                     tab = MainActivity.TAB_GIF
                 },
             )

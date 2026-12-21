@@ -10,8 +10,8 @@ import java.io.File
 internal data class TitleParams(
     val minChars: Int,
     val maxChars: Int,
-    /** 用户对资源的补充描述；可为空 */
-    val description: String,
+    /** 预标题（默认文件名，用户可改写）；为空时直接按画面生成 */
+    val preTitle: String,
 )
 
 internal data class TitleItem(
@@ -129,14 +129,43 @@ internal class TitleGenerator(
         round: Int,
         fixItems: List<TitleItem>,
     ): String {
-        // 描述框已默认预填文件名，此时不再重复传一份，避免模型当成两条不同信息
+        // 预标题默认就是文件名，此时不再重复传一份，避免模型当成两条不同信息
         val baseName = sourceName.substringBeforeLast('.', sourceName)
         val fileLine = if (baseName.length >= 3 &&
-            params.description.contains(baseName, ignoreCase = true)
+            params.preTitle.contains(baseName, ignoreCase = true)
         ) {
             ""
         } else {
             "原视频标题/文件名：$sourceName\n"
+        }
+
+        // 生成策略：有预标题时以"优化预标题"为核心，画面只作补充；留空时直接按画面生成
+        val strategySection = if (params.preTitle.isBlank()) {
+            buildString {
+                append("【生成策略：按画面创作】\n")
+                append("预标题为空。请直接根据画面内容创作标题，文件名仅作参考。\n")
+                append("重点写画面里能具体看到的东西，不要凭空编造。\n")
+            }
+        } else {
+            buildString {
+                append("【生成策略：优化预标题】\n")
+                append("预标题是主素材，你的核心任务是把它优化成更吸引人的标题，")
+                append("保留它表达的人事物和主题，不要改写成毫不相干的内容。\n")
+                append("画面只作为内容补充：用来确认预标题讲的是什么、补足细节，")
+                append("不要抛开预标题单纯描述画面。\n")
+            }
+        }
+
+        // 多风格要求：覆盖不同风格，避免一个腔调（条数不限定，改写场景同样适用）
+        val styleSection = buildString {
+            append("\n【这些标题要覆盖多种不同风格，不要全是同一个腔调】\n")
+            append("- 幽默风趣：好笑、有画面感，但不硬抖机灵\n")
+            append("- 调侃吐槽：善意调侃、轻微吐槽，带点人味\n")
+            append("- 互动提问：抛个能让人想答的问题，引导评论\n")
+            append("- 玩梗：用大众熟知的梗或热词，自然不尴尬\n")
+            append("- 平实叙述：老老实实把事情说清楚，简单直接\n")
+            append("上面的输出条数里尽量让每种风格都出现，风格之间要明显不同；")
+            append("无论哪种风格，都要遵守下面的「真人味」要求。\n")
         }
 
         val fixSection = if (fixItems.isEmpty()) {
@@ -148,7 +177,7 @@ internal class TitleGenerator(
                     append("${i + 1}. [当前 ${item.charCount} 字] ${item.text}\n")
                 }
                 append("请把它们重写成每条 ${params.minChars}~${params.maxChars} 字的标题，")
-                append("按上面正面例子的粗糙口语风格写，不要 AI 味。\n")
+                append("保持原有的口语风格和风格差异，不要 AI 味。\n")
             }
         }
         val outputLine = if (fixItems.isEmpty()) {
@@ -165,20 +194,32 @@ internal class TitleGenerator(
         // 关闭发送时明确告知模型"无画面"，避免它按文字凭空描述画面；
         // FRAME_COUNT 仍替换，兼容用户此前保存的旧模板
         val frameLine = if (frameFiles.isEmpty()) {
-            "本次不提供画面关键帧，请仅根据文件名与补充描述创作。"
+            "本次不提供画面关键帧。"
         } else {
-            "关键帧共 ${frameFiles.size} 张，按时间顺序排列。"
+            "关键帧共 ${frameFiles.size} 张，按时间顺序排列，仅用于补充理解内容。"
         }
-        return templateProvider()
+        val template = templateProvider()
+        // 用户此前保存的自定义模板没有新增占位符：把新策略与多风格要求追加到末尾，
+        // 保证「优化预标题」的新策略对旧模板同样生效，同时不改动用户已有的文案。
+        val legacySuffix = if ("{{STRATEGY_SECTION}}" !in template) {
+            "\n" + strategySection + styleSection
+        } else {
+            ""
+        }
+        return template
             .replace("{{FILE_LINE}}", fileLine)
-            .replace("{{DESCRIPTION}}", params.description.ifBlank { "无" })
+            .replace("{{DESCRIPTION}}", params.preTitle.ifBlank { "无" })
+            .replace("{{PRE_TITLE}}", params.preTitle.ifBlank { "无" })
             .replace("{{FRAME_LINE}}", frameLine)
             .replace("{{FRAME_COUNT}}", frameFiles.size.toString())
             .replace("{{MIN_CHARS}}", params.minChars.toString())
             .replace("{{MAX_CHARS}}", params.maxChars.toString())
+            .replace("{{STRATEGY_SECTION}}", strategySection)
+            .replace("{{STYLE_SECTION}}", styleSection)
             .replace("{{FIX_SECTION}}", fixSection)
             .replace("{{OUTPUT_LINE}}", outputLine)
             .replace("{{ROUND_LINE}}", roundLine)
+            .plus(legacySuffix)
     }
 
     private fun String.toItem(params: TitleParams): TitleItem {

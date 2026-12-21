@@ -53,7 +53,47 @@ object GifConvertCenter {
     private const val MAX_LOGS = 60
 
     /** 接收下载/压缩直传或 SAF 导入的视频，重置本次任务的运行态但保留用户参数 */
-    fun acceptInput(file: File, info: VideoMetadata.Info?) {
+    fun acceptInput(file: File, info: VideoMetadata.Info?) = resetForNewInput(file, info)
+
+    /**
+     * 命令式接收新视频（点"去转 GIF"时由 MainActivity 直接调用）。
+     *
+     * 关键：界面显示的视频来自本单例的 StateFlow，而它跨页面切换一直保留上一次的视频。
+     * 旧实现靠 GifToolScreen 的 LaunchedEffect(preloadedVideo) 间接调用 acceptInput，
+     * effect 内有 IO 挂起点且依赖 key 检测；一旦未触发，界面就会残留上一个视频。
+     * 改为点击时同步替换 inputFile（立刻清掉旧视频与旧结果），元信息在进程级协程里读取后补充，
+     * 彻底摆脱对 UI effect 时序的依赖。
+     */
+    fun acceptInputAsync(file: File) {
+        resetForNewInput(file, null)
+        val myGeneration = generation
+        scope.launch {
+            val info = withContext(Dispatchers.IO) { VideoMetadata.read(file) }
+            // 期间又换了视频：丢弃这次元信息，避免覆盖新视频
+            if (myGeneration != generation || _state.value.inputFile != file) return@launch
+            _state.update { s ->
+                s.copy(
+                    videoInfo = info,
+                    endSec = if (info != null && info.durationMs <= 30_000L) {
+                        info.durationMs / 1000f
+                    } else {
+                        30f
+                    },
+                    logs = listOf(
+                        if (info != null) {
+                            "已接收视频：${file.name}（${info.durationMs / 1000}s " +
+                                "${info.width}x${info.height}）"
+                        } else {
+                            "已接收视频，但无法解析元信息：${file.name}"
+                        }
+                    ),
+                )
+            }
+        }
+    }
+
+    /** 同步重置为新输入：清掉旧视频、旧结果与失败态，但保留用户参数 */
+    private fun resetForNewInput(file: File, info: VideoMetadata.Info?) {
         // 若上一任务仍在跑（例如通知里又直传了新视频），先取消，避免旧任务的事件
         // 在下面 reset 之后继续写入 StateFlow，污染新任务状态。
         if (_state.value.phase == GifConvertPhase.RUNNING) {
@@ -79,7 +119,7 @@ object GifConvertCenter {
                         "已接收视频：${file.name}（${info.durationMs / 1000}s " +
                             "${info.width}x${info.height}）"
                     } else {
-                        "已接收视频，但无法解析元信息：${file.name}"
+                        "已接收视频：${file.name}，读取元信息中…"
                     }
                 ),
             )

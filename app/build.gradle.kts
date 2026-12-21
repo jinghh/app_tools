@@ -14,9 +14,9 @@ android {
         // minSdk 24 与 ffmpeg-kit / yt-dlp-android 维护分支要求对齐；两者均只发布 64 位 ABI
         minSdk = 24
         targetSdk = 35
-        // 0.4.2：GIF 转换改为进程级任务中心 + 前台服务，切 tab / 退后台 / 锁屏不中断
-        versionCode = 15
-        versionName = "0.4.2"
+        // 0.4.3：标题页预标题与多风格/优化预标题策略；修复 GIF 页残留上一个视频；开关上移与抽帧区域联动隐藏
+        versionCode = 16
+        versionName = "0.4.3"
 
         ndk {
             // 只保留 arm64-v8a（近几年真实手机均为此架构）。
