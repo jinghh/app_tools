@@ -4,6 +4,7 @@ import com.jhh.myapptools.ai.AiChatClient
 import com.jhh.myapptools.ai.ChatOutcome
 import com.jhh.myapptools.ai.ChatRequest
 import com.jhh.myapptools.ai.ProviderConfig
+import com.jhh.myapptools.util.preTitleFromFileName
 import org.json.JSONArray
 import java.io.File
 
@@ -129,14 +130,15 @@ internal class TitleGenerator(
         round: Int,
         fixItems: List<TitleItem>,
     ): String {
-        // 预标题默认就是文件名，此时不再重复传一份，避免模型当成两条不同信息
-        val baseName = sourceName.substringBeforeLast('.', sourceName)
-        val fileLine = if (baseName.length >= 3 &&
-            params.preTitle.contains(baseName, ignoreCase = true)
+        // 预标题默认来自文件名（已剥掉开头用户名），此时不再重复传一份，避免模型当成两条不同信息；
+        // 即使用户清空或改写了预标题，也不把作者名通过文件名行重新带进 prompt
+        val cleanName = preTitleFromFileName(sourceName)
+        val fileLine = if (cleanName.length >= 3 &&
+            params.preTitle.contains(cleanName, ignoreCase = true)
         ) {
             ""
         } else {
-            "原视频标题/文件名：$sourceName\n"
+            "原视频标题/文件名：$cleanName\n"
         }
 
         // 生成策略：有预标题时以"优化预标题"为核心，画面只作补充；留空时直接按画面生成

@@ -26,6 +26,8 @@ internal object AppStorage {
         File(context.cacheDir, "image-output"),// 图片压缩产物（按批次子目录组织）
         File(context.cacheDir, "title-frames"), // AI 抽帧产物（按批次子目录组织）
         File(context.cacheDir, "title-input"),  // AI 取标题页自选资源的副本
+        File(context.cacheDir, "video-mask-output"), // 打码/去水印产物
+        File(context.cacheDir, "video-mask-temp"),   // 打码/去水印 mask 临时文件
     )
 
     fun totalBytes(context: Context): Long =

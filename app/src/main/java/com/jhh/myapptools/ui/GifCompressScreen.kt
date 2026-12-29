@@ -2,7 +2,6 @@ package com.jhh.myapptools.ui
 
 import android.content.Context
 import android.net.Uri
-import android.os.Build
 import android.widget.Toast
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -161,47 +160,14 @@ fun GifCompressScreen(
         }
     }
 
-    var pendingSave by remember { mutableStateOf<GifCompressResult?>(null) }
-    val saveGifLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("image/gif")
-    ) { uri ->
-        val target = pendingSave
-        if (uri != null && target != null) {
-            scope.launch {
-                val ok = withContext(Dispatchers.IO) {
-                    runCatching {
-                        context.contentResolver.openOutputStream(uri)?.use { out ->
-                            target.file.inputStream().use { it.copyTo(out) }
-                        } ?: error("openOutputStream 返回 null")
-                    }.isSuccess
-                }
-                if (ok) {
-                    Toast.makeText(context, "GIF 已保存成功", Toast.LENGTH_SHORT).show()
-                    appendLog("已保存到：$uri")
-                } else {
-                    Toast.makeText(context, "保存失败，请重试", Toast.LENGTH_LONG).show()
-                    appendLog("保存失败：$uri")
-                }
-            }
-        }
-    }
-
-    /**
-     * 一键保存到系统「下载」目录（MediaStore，API 29+ 免权限）；
-     * SAF 保留为「另存为」入口（P2-6）。
-     */
+    /** 统一保存：优先用「设置」中的保存目录，否则写入系统下载目录 */
     fun quickSaveToDownloads(file: File) {
         scope.launch {
-            val ok = withContext(Dispatchers.IO) {
-                saveToPublicDownloads(context, file, mimeForFile(file))
-            } != null
-            if (ok) {
-                Toast.makeText(context, "已保存到系统下载目录", Toast.LENGTH_SHORT).show()
-                appendLog("已保存到系统下载目录：${file.name}")
-            } else {
-                Toast.makeText(context, "保存失败，可改用「另存为…」选择位置", Toast.LENGTH_LONG).show()
-                appendLog("保存到下载目录失败：${file.name}")
+            val result = withContext(Dispatchers.IO) {
+                saveOutputs(context, listOf(file), toPictures = false)
             }
+            Toast.makeText(context, result.toast, if (result.saved == result.total) Toast.LENGTH_SHORT else Toast.LENGTH_LONG).show()
+            appendLog(result.log)
         }
     }
 
@@ -450,27 +416,10 @@ fun GifCompressScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                            Button(
-                                onClick = { quickSaveToDownloads(r.file) },
-                                modifier = Modifier.weight(1f),
-                            ) { Text("保存 GIF", maxLines = 1) }
-                            OutlinedButton(
-                                onClick = {
-                                    pendingSave = r
-                                    saveGifLauncher.launch(r.file.name)
-                                },
-                                modifier = Modifier.weight(1f),
-                            ) { Text("另存为", maxLines = 1) }
-                        } else {
-                            Button(
-                                onClick = {
-                                    pendingSave = r
-                                    saveGifLauncher.launch(r.file.name)
-                                },
-                                modifier = Modifier.weight(1f),
-                            ) { Text("保存 GIF", maxLines = 1) }
-                        }
+                        Button(
+                            onClick = { quickSaveToDownloads(r.file) },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { Text("保存 GIF", maxLines = 1) }
                     }
                 }
             }

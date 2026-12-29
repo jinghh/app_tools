@@ -173,72 +173,21 @@ fun ImageCompressScreen(modifier: Modifier = Modifier) {
         }
     }
 
-    // ---------- 保存到相册 ----------
+    // ---------- 统一保存 ----------
+    /** 优先用「设置」中的保存目录，否则写入系统相册 */
     fun saveToGallery(targets: List<ImageCompressResult>) {
         if (targets.isEmpty()) return
+        val mimeByPath = targets.associate { it.file.path to it.format.mime }
         scope.launch {
-            val saved = withContext(Dispatchers.IO) {
-                targets.count { saveToPublicPictures(context, it.file, it.format.mime) != null }
-            }
-            if (saved == targets.size) {
-                Toast.makeText(context, "已保存 $saved 张到相册", Toast.LENGTH_SHORT).show()
-                appendLog("已保存 $saved 张到相册（Pictures/MyAppTools）")
-            } else if (saved > 0) {
-                Toast.makeText(context, "已保存 $saved/${targets.size} 张", Toast.LENGTH_LONG).show()
-                appendLog("部分保存成功：$saved/${targets.size}")
-            } else {
-                Toast.makeText(
+            val result = withContext(Dispatchers.IO) {
+                saveOutputs(
                     context,
-                    "保存失败：Android 9 及以下请用「另存为」选择位置",
-                    Toast.LENGTH_LONG,
-                ).show()
-                appendLog("保存到相册失败（低于 Android 10 不支持免权限写入相册）")
+                    targets.map { it.file },
+                    toPictures = true,
+                ) { f -> mimeByPath[f.path] ?: mimeForFile(f) }
             }
-        }
-    }
-
-    // ---------- 另存为（单张）----------
-    var pendingSave by remember { mutableStateOf<ImageCompressResult?>(null) }
-
-    fun writeViaSaf(uri: android.net.Uri?) {
-        val target = pendingSave ?: return
-        if (uri == null) return
-        scope.launch {
-            val ok = withContext(Dispatchers.IO) {
-                runCatching {
-                    context.contentResolver.openOutputStream(uri)?.use { out ->
-                        target.file.inputStream().use { it.copyTo(out) }
-                    } ?: error("openOutputStream 返回 null")
-                }.isSuccess
-            }
-            if (ok) {
-                Toast.makeText(context, "图片已保存", Toast.LENGTH_SHORT).show()
-                appendLog("已另存为：$uri")
-            } else {
-                Toast.makeText(context, "保存失败，请重试", Toast.LENGTH_LONG).show()
-                appendLog("另存失败：$uri")
-            }
-            pendingSave = null
-        }
-    }
-
-    val saveJpegLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("image/jpeg")
-    ) { writeViaSaf(it) }
-    val savePngLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("image/png")
-    ) { writeViaSaf(it) }
-    val saveWebpLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("image/webp")
-    ) { writeViaSaf(it) }
-
-    fun launchSaveAs(result: ImageCompressResult) {
-        pendingSave = result
-        val name = "compressed_${System.currentTimeMillis()}.${result.format.extension}"
-        when (result.format) {
-            ImageFormat.PNG -> savePngLauncher.launch(name)
-            ImageFormat.WEBP -> saveWebpLauncher.launch(name)
-            else -> saveJpegLauncher.launch(name)
+            Toast.makeText(context, result.toast, if (result.saved == result.total) Toast.LENGTH_SHORT else Toast.LENGTH_LONG).show()
+            appendLog(result.log)
         }
     }
 
@@ -344,7 +293,7 @@ fun ImageCompressScreen(modifier: Modifier = Modifier) {
             HelpIcon(
                 title = "图片压缩",
                 text = "批量导入图片，支持有损 / 无损 / 目标大小三种模式，可改尺寸与格式。\n\n" +
-                    "原图只读，产物默认留在应用缓存里，完成后请点「存到相册」或「另存为」长期保留。",
+                    "原图只读，产物默认留在应用缓存里，完成后请点「存到相册」长期保留，或在「设置」中修改保存目录。",
             )
         },
     ) {
@@ -625,21 +574,10 @@ fun ImageCompressScreen(modifier: Modifier = Modifier) {
                         )
                     }
 
-                    Row(
+                    Button(
+                        onClick = { saveToGallery(results) },
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Button(
-                            onClick = { saveToGallery(results) },
-                            modifier = Modifier.weight(1f),
-                        ) { Text("存到相册", maxLines = 1) }
-                        if (results.size == 1) {
-                            OutlinedButton(
-                                onClick = { launchSaveAs(results.first()) },
-                                modifier = Modifier.weight(1f),
-                            ) { Text("另存为", maxLines = 1) }
-                        }
-                    }
+                    ) { Text("存到相册", maxLines = 1) }
                 }
             }
         }

@@ -1,30 +1,23 @@
 package com.jhh.myapptools.ui
 
-import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Button
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Card
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LifecycleEventEffect
 import com.jhh.myapptools.MainActivity
 import com.jhh.myapptools.R
 
@@ -36,15 +29,7 @@ import com.jhh.myapptools.R
 internal fun MoreScreen(
     modifier: Modifier = Modifier,
     onOpenTab: (Int) -> Unit,
-    onOpenSettings: () -> Unit,
 ) {
-    val context = LocalContext.current
-    var storageBytes by remember { mutableLongStateOf(0L) }
-
-    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
-        storageBytes = AppStorage.totalBytes(context)
-    }
-
     ScreenScaffold(modifier = modifier, title = "更多") {
         Text("工具", style = MaterialTheme.typography.titleMedium)
 
@@ -61,44 +46,31 @@ internal fun MoreScreen(
             onClick = { onOpenTab(MainActivity.TAB_VIDEO_COMPRESS) },
         )
         MoreItem(
+            title = "视频打码 / 去水印",
+            subtitle = "框选区域打码、修复或裁去水印",
+            icon = { Icon(painterResource(R.drawable.ic_tab_image), contentDescription = null) },
+            onClick = { onOpenTab(MainActivity.TAB_VIDEO_MASK) },
+        )
+        MoreItem(
             title = "图片压缩",
             subtitle = "批量压缩图片，支持有损/无损",
             icon = { Icon(painterResource(R.drawable.ic_tab_image), contentDescription = null) },
             onClick = { onOpenTab(MainActivity.TAB_IMAGE_COMPRESS) },
         )
         MoreItem(
-            title = "模型设置",
-            subtitle = "配置 DeepSeek API Key 与接口地址",
-            icon = { Icon(painterResource(R.drawable.ic_help), contentDescription = null) },
-            onClick = onOpenSettings,
+            title = "下载记录",
+            subtitle = "已下载链接自动留存，误删可一键重新下载",
+            icon = { Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null) },
+            onClick = { onOpenTab(MainActivity.TAB_DOWNLOAD_HISTORY) },
         )
 
-        Text("存储", style = MaterialTheme.typography.titleMedium)
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(
-                modifier = Modifier.padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text("工具缓存占用：${formatMb(storageBytes / 1024f / 1024f)}")
-                Text(
-                    "保留每个目录最近一次产物，其余临时文件会被清理。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                OutlinedButton(
-                    onClick = {
-                        val freed = AppStorage.clean(context)
-                        storageBytes = AppStorage.totalBytes(context)
-                        Toast.makeText(
-                            context,
-                            "已释放 ${formatMb(freed / 1024f / 1024f)}",
-                            Toast.LENGTH_SHORT,
-                        ).show()
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text("清理临时文件") }
-            }
-        }
+        Text("设置", style = MaterialTheme.typography.titleMedium)
+        MoreItem(
+            title = "设置",
+            subtitle = "保存目录、清理缓存、模型设置",
+            icon = { Icon(Icons.Filled.Settings, contentDescription = null) },
+            onClick = { onOpenTab(MainActivity.TAB_SETTINGS) },
+        )
     }
 }
 

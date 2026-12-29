@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import com.jhh.myapptools.download.DownloadDirStore
 import java.io.File
 import java.util.Locale
 
@@ -80,7 +81,7 @@ internal fun queryDisplayName(context: Context, uri: Uri): String? {
 
 /**
  * 一键保存到系统「下载」目录（MediaStore.Downloads）。
- * API 29+ 起 App 自己创建的媒体**无需任何存储权限**；SAF（CreateDocument）保留为「另存为」。
+ * API 29+ 起 App 自己创建的媒体**无需任何存储权限**；自定义位置统一在「设置」里配置。
  * 成功返回写入的 Uri；失败（存储不可用/重名冲突等）返回 null，由调用方回退提示。
  * 阻塞 IO，调用方须在 Dispatchers.IO 上执行。
  */
@@ -116,7 +117,7 @@ internal fun saveToPublicDownloads(context: Context, file: File, mime: String): 
  * 一键保存到系统相册（`Pictures/MyAppTools`）。
  *
  * 与 [saveToPublicDownloads] 同样的版本前提：MediaStore 免权限写入从 API 29 开始，
- * 更低版本返回 null，由调用方提示改用「另存为」（SAF）。
+ * 更低版本返回 null，由调用方提示在「设置」中选择保存目录。
  * 阻塞 IO，调用方须在 Dispatchers.IO 上执行。
  */
 internal fun saveToPublicPictures(context: Context, file: File, mime: String): Uri? {
@@ -161,4 +162,78 @@ internal fun mimeForFile(file: File): String = when (file.extension.lowercase(Lo
     "webp" -> "image/webp"
     "heic", "heif" -> "image/heic"
     else -> "application/octet-stream"
+}
+
+/** 统一保存结果：供各工具页直接显示 Toast 与日志 */
+internal data class SaveResult(
+    val saved: Int,
+    val total: Int,
+    val toast: String,
+    val log: String,
+)
+
+/**
+ * 所有工具页共用的产物保存入口（阻塞 IO，调用方须在 Dispatchers.IO 上执行）。
+ *
+ * - 若在「设置」里指定了保存目录 → 写入该目录（同名自动加序号）；
+ * - 否则走 MediaStore：默认系统下载目录 / 相册；Android 9 及以下无免权限写入，
+ *   提示用户在「设置」中选择保存目录，不再提供逐条「另存为」。
+ */
+internal fun saveOutputs(
+    context: Context,
+    files: List<File>,
+    toPictures: Boolean,
+    mimeOf: (File) -> String = ::mimeForFile,
+): SaveResult {
+    if (files.isEmpty()) return SaveResult(0, 0, "没有可保存的文件", "")
+    val target = DownloadDirStore.current(context)
+    if (target != null) {
+        val lines = DownloadDirStore.exportFiles(context, files)
+        val saved = lines.count { it.startsWith("已保存到所选目录：") }
+        return SaveResult(
+            saved = saved,
+            total = files.size,
+            toast = when {
+                saved == files.size -> "已保存到：${target.displayName}"
+                saved > 0 -> "已保存 $saved/${files.size} 个到：${target.displayName}"
+                else -> lines.firstOrNull() ?: "保存失败，请检查目录授权"
+            },
+            log = lines.joinToString("\n"),
+        )
+    }
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+        return SaveResult(
+            saved = 0,
+            total = files.size,
+            toast = "请在「设置」中选择保存目录",
+            log = "Android 9 及以下未设置保存目录",
+        )
+    }
+    val dest = if (toPictures) "相册（Pictures/MyAppTools）" else "系统下载目录"
+    var saved = 0
+    val logs = buildList {
+        files.forEach { file ->
+            val uri = if (toPictures) {
+                saveToPublicPictures(context, file, mimeOf(file))
+            } else {
+                saveToPublicDownloads(context, file, mimeOf(file))
+            }
+            if (uri != null) {
+                saved++
+                add("已保存到$dest：${file.name}")
+            } else {
+                add("保存到$dest 失败：${file.name}")
+            }
+        }
+    }
+    return SaveResult(
+        saved = saved,
+        total = files.size,
+        toast = when {
+            saved == files.size -> "已保存到$dest"
+            saved > 0 -> "已保存 $saved/${files.size} 个"
+            else -> "保存失败，请检查存储空间或在「设置」中选择保存目录"
+        },
+        log = logs.joinToString("\n"),
+    )
 }

@@ -14,9 +14,9 @@ android {
         // minSdk 24 与 ffmpeg-kit / yt-dlp-android 维护分支要求对齐；两者均只发布 64 位 ABI
         minSdk = 24
         targetSdk = 35
-        // 0.4.3：标题页预标题与多风格/优化预标题策略；修复 GIF 页残留上一个视频；开关上移与抽帧区域联动隐藏
-        versionCode = 16
-        versionName = "0.4.3"
+        // 0.4.4：新增下载记录页与统一设置页（下载/保存目录、清理缓存、模型设置）；移除全部「另存为」；预标题自动去除开头用户名
+        versionCode = 17
+        versionName = "0.4.4"
 
         ndk {
             // 只保留 arm64-v8a（近几年真实手机均为此架构）。

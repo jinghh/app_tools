@@ -152,44 +152,14 @@ fun VideoCompressScreen(
         }
     }
 
-    var pendingSave by remember { mutableStateOf<VideoCompressResult?>(null) }
-    val saveVideoLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("video/mp4")
-    ) { uri ->
-        val target = pendingSave
-        if (uri != null && target != null) {
-            scope.launch {
-                val ok = withContext(Dispatchers.IO) {
-                    runCatching {
-                        context.contentResolver.openOutputStream(uri)?.use { out ->
-                            target.file.inputStream().use { it.copyTo(out) }
-                        } ?: error("openOutputStream 返回 null")
-                    }.isSuccess
-                }
-                if (ok) {
-                    Toast.makeText(context, "视频已保存成功", Toast.LENGTH_SHORT).show()
-                    appendLog("已保存到：$uri")
-                } else {
-                    Toast.makeText(context, "保存失败，请重试", Toast.LENGTH_LONG).show()
-                    appendLog("保存失败：$uri")
-                }
-            }
-        }
-    }
-
-    /** 一键保存到系统「下载」目录（MediaStore，API 29+ 免权限） */
+    /** 统一保存：优先用「设置」中的保存目录，否则写入系统下载目录 */
     fun quickSaveToDownloads(file: File) {
         scope.launch {
-            val ok = withContext(Dispatchers.IO) {
-                saveToPublicDownloads(context, file, "video/mp4")
-            } != null
-            if (ok) {
-                Toast.makeText(context, "已保存到系统下载目录", Toast.LENGTH_SHORT).show()
-                appendLog("已保存到系统下载目录：${file.name}")
-            } else {
-                Toast.makeText(context, "保存失败，可改用「另存为…」选择位置", Toast.LENGTH_LONG).show()
-                appendLog("保存到下载目录失败：${file.name}")
+            val result = withContext(Dispatchers.IO) {
+                saveOutputs(context, listOf(file), toPictures = false) { "video/mp4" }
             }
+            Toast.makeText(context, result.toast, if (result.saved == result.total) Toast.LENGTH_SHORT else Toast.LENGTH_LONG).show()
+            appendLog(result.log)
         }
     }
 
@@ -294,7 +264,7 @@ fun VideoCompressScreen(
             HelpIcon(
                 title = "视频压缩",
                 text = "按「码率 → 分辨率 → 帧率」级联压缩到目标大小，可选倍速。\n\n" +
-                    "原视频不会被覆盖；结果默认留在应用缓存里，完成后请点「存到下载」或「另存为」长期保留。",
+                    "原视频不会被覆盖；结果默认留在应用缓存里，完成后请点「存到下载」长期保留，或在「设置」中修改保存目录。",
             )
         },
     ) {
@@ -456,23 +426,10 @@ fun VideoCompressScreen(
                             color = MaterialTheme.colorScheme.error,
                         )
                     }
-                    // 两个保存按钮等分宽度，下一行动作单独占一行
-                    Row(
+                    Button(
+                        onClick = { quickSaveToDownloads(r.file) },
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Button(
-                            onClick = { quickSaveToDownloads(r.file) },
-                            modifier = Modifier.weight(1f),
-                        ) { Text("存到下载", maxLines = 1) }
-                        OutlinedButton(
-                            onClick = {
-                                pendingSave = r
-                                saveVideoLauncher.launch(r.file.name)
-                            },
-                            modifier = Modifier.weight(1f),
-                        ) { Text("另存为", maxLines = 1) }
-                    }
+                    ) { Text("存到下载", maxLines = 1) }
                     // 压缩成功后的下一步：一键转 GIF（免去手动保存再导入）
                     FilledTonalButton(
                         onClick = { onSendToGif(r.file) },

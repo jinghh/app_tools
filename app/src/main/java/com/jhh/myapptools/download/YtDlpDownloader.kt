@@ -134,6 +134,11 @@ class YtDlpDownloader(private val context: Context) {
                         primary != terminal.file ->
                             onEvent(DownloadEvent.Log("成品已移至长期目录：${primary.name}"))
                     }
+                    // 若用户在「设置」里指定了自定义下载目录，把本次所有成品再复制一份过去；
+                    // 失败只记日志，不阻断本次下载（应用默认目录里仍有一份可用）。
+                    DownloadDirStore.exportFiles(context, movedAll).forEach {
+                        onEvent(DownloadEvent.Log(it))
+                    }
                     onEvent(DownloadEvent.Downloaded(primary))
                     return
                 }

@@ -81,6 +81,7 @@ import com.jhh.myapptools.ui.ScreenScaffold
 import com.jhh.myapptools.ui.copyUriToCache
 import com.jhh.myapptools.ui.queryDisplayName
 import com.jhh.myapptools.ui.theme.AppTheme
+import com.jhh.myapptools.util.preTitleFromFileName
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -178,9 +179,9 @@ internal fun TitleScreen(
     var sourceDurationMs by remember { mutableLongStateOf(0L) }
     // 是否把关键帧发送给模型；关闭后仅凭文件名+描述生成
     var sendFrames by remember { mutableStateOf(true) }
-    // 预标题：默认取资源文件名（通常就是视频原标题），用户可改写；清空则按画面生成
+    // 预标题：默认取资源文件名并剥掉开头用户名，用户可改写；清空则按画面生成
     var preTitle by rememberSaveable {
-        mutableStateOf(initialSource?.let { it.name.substringBeforeLast('.', it.name) } ?: "")
+        mutableStateOf(initialSource?.name?.let(::preTitleFromFileName) ?: "")
     }
     var minChars by rememberSaveable { mutableIntStateOf(30) }
     var maxChars by rememberSaveable { mutableIntStateOf(100) }
@@ -216,7 +217,7 @@ internal fun TitleScreen(
             }
             sourcePath = copied.path
             source = copied
-            preTitle = copied.name.substringBeforeLast('.', copied.name)
+            preTitle = preTitleFromFileName(copied.name)
             batch = null
             frames = emptyList()
             errorText = null
@@ -620,7 +621,7 @@ internal fun TitleScreen(
             OutlinedTextField(
                 value = preTitle,
                 onValueChange = { preTitle = it },
-                label = { Text("预标题（可选，默认取文件名）") },
+                label = { Text("预标题（可选，默认取文件名并去用户名）") },
                 placeholder = { Text("填你想好的标题雏形，AI 会据此优化；留空则直接按画面生成") },
                 modifier = Modifier.fillMaxWidth(),
                 minLines = 3,

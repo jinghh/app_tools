@@ -132,8 +132,10 @@ object DownloadCenter {
         }
 
         scope.launch {
+            // 链接历史落盘在 IO 线程完成，不阻塞界面启动前台服务
+            runCatching { DownloadHistory.recordStart(appContext, url) }
             try {
-                engine.download(url, cookiePath, resume) { handleEvent(it) }
+                engine.download(url, cookiePath, resume) { handleEvent(it, appContext) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -143,7 +145,8 @@ object DownloadCenter {
                         "下载异常：${e.message ?: e.javaClass.simpleName}",
                         e.stackTraceToString(),
                         FailureReason.UNKNOWN,
-                    )
+                    ),
+                    appContext,
                 )
             }
 
@@ -188,7 +191,13 @@ object DownloadCenter {
         _state.update { it.copy(logs = (it.logs + line).takeLast(MAX_LOGS)) }
     }
 
-    private fun handleEvent(event: DownloadEvent) {
+    private fun handleEvent(event: DownloadEvent, appContext: Context) {
+        if (event is DownloadEvent.Downloaded) {
+            val url = _state.value.url.orEmpty()
+            runCatching {
+                DownloadHistory.recordSuccess(appContext, url, event.file.name, event.file.length())
+            }
+        }
         _state.update { s ->
             when (event) {
                 is DownloadEvent.Stage -> s.copy(stage = event.text)

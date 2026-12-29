@@ -10,7 +10,13 @@ object VideoMetadata {
         val durationMs: Long,
         val width: Int,
         val height: Int,
-    )
+        /** 显示旋转角（0/90/180/270）；[displayWidth]/[displayHeight] 已按它交换 */
+        val rotation: Int = 0,
+    ) {
+        /** FFmpeg 默认 autorotate 后的画面尺寸，与 ExoPlayer 显示一致 */
+        val displayWidth: Int get() = if (rotation == 90 || rotation == 270) height else width
+        val displayHeight: Int get() = if (rotation == 90 || rotation == 270) width else height
+    }
 
     fun read(file: File): Info? {
         val retriever = MediaMetadataRetriever()
@@ -28,7 +34,11 @@ object VideoMetadata {
                 .extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
                 ?.toIntOrNull()
                 ?: 0
-            Info(durationMs, width, height)
+            val rotation = retriever
+                .extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)
+                ?.toIntOrNull()
+                ?: 0
+            Info(durationMs, width, height, rotation)
         } catch (e: Exception) {
             null
         } finally {

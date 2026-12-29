@@ -61,39 +61,43 @@ class AiSettingsActivity : ComponentActivity() {
                         .fillMaxSize()
                         .statusBarsPadding(),
                 ) {
-                    AiSettingsScreen(
-                        initial = initial,
-                        onSave = { config ->
-                            runCatching { store.save(config) }
-                                .onSuccess {
-                                    Toast.makeText(
-                                        this@AiSettingsActivity,
-                                        "已保存模型配置",
-                                        Toast.LENGTH_SHORT,
-                                    ).show()
-                                    finish()
-                                }
-                                .onFailure { e ->
-                                    Toast.makeText(
-                                        this@AiSettingsActivity,
-                                        "保存失败（Key 不会明文保存）：${e.message ?: "设备不支持安全存储"}",
-                                        Toast.LENGTH_LONG,
-                                    ).show()
-                                }
-                        },
+                    ScreenScaffold(
+                        title = "模型设置",
                         onBack = { finish() },
-                    )
+                    ) {
+                        AiSettingsContent(
+                            initial = initial,
+                            onSave = { config ->
+                                runCatching { store.save(config) }
+                                    .onSuccess {
+                                        Toast.makeText(
+                                            this@AiSettingsActivity,
+                                            "已保存模型配置",
+                                            Toast.LENGTH_SHORT,
+                                        ).show()
+                                        finish()
+                                    }
+                                    .onFailure { e ->
+                                        Toast.makeText(
+                                            this@AiSettingsActivity,
+                                            "保存失败（Key 不会明文保存）：${e.message ?: "设备不支持安全存储"}",
+                                            Toast.LENGTH_LONG,
+                                        ).show()
+                                    }
+                            },
+                        )
+                    }
                 }
             }
         }
     }
 }
 
+/** 模型设置内容：供独立 Activity 与「设置」页复用 */
 @Composable
-private fun AiSettingsScreen(
+internal fun AiSettingsContent(
     initial: ProviderConfig,
     onSave: (ProviderConfig) -> Unit,
-    onBack: () -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -111,6 +115,7 @@ private fun AiSettingsScreen(
         baseUrl = baseUrl.trim(),
         model = model.trim(),
         apiKey = apiKey.trim(),
+        disableThinking = initial.disableThinking,
     )
 
     fun testConnection() {
@@ -134,10 +139,7 @@ private fun AiSettingsScreen(
         }
     }
 
-    ScreenScaffold(
-        title = "模型设置",
-        onBack = onBack,
-    ) {
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(
                 modifier = Modifier.padding(12.dp),

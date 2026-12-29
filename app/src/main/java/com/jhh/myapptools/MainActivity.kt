@@ -38,12 +38,15 @@ import com.jhh.myapptools.download.UrlExtractor
 import com.jhh.myapptools.gif.GifConvertCenter
 import com.jhh.myapptools.title.ui.TitleActivity
 import com.jhh.myapptools.title.ui.TitleScreen
+import com.jhh.myapptools.ui.DownloadHistoryScreen
 import com.jhh.myapptools.ui.DownloadScreen
 import com.jhh.myapptools.ui.GifCompressScreen
 import com.jhh.myapptools.ui.MoreScreen
 import com.jhh.myapptools.ui.GifToolScreen
 import com.jhh.myapptools.ui.ImageCompressScreen
+import com.jhh.myapptools.ui.SettingsScreen
 import com.jhh.myapptools.ui.VideoCompressScreen
+import com.jhh.myapptools.ui.VideoMaskScreen
 import com.jhh.myapptools.ui.theme.AppTheme
 import java.io.File
 
@@ -119,6 +122,9 @@ class MainActivity : ComponentActivity() {
         const val TAB_COMPRESS = 4
         const val TAB_VIDEO_COMPRESS = 5
         const val TAB_IMAGE_COMPRESS = 6
+        const val TAB_VIDEO_MASK = 7
+        const val TAB_DOWNLOAD_HISTORY = 8
+        const val TAB_SETTINGS = 9
     }
 }
 
@@ -143,6 +149,8 @@ private fun MainScreen(
     var pendingGif by remember { mutableStateOf<File?>(null) }
     /** 下载的产物 → 视频压缩 */
     var pendingCompressVideo by remember { mutableStateOf<File?>(null) }
+    /** 下载的产物 → 视频打码 / 去水印 */
+    var pendingMaskVideo by remember { mutableStateOf<File?>(null) }
 
     // ---------- 全局剪贴板检测 ----------
     //
@@ -263,7 +271,12 @@ private fun MainScreen(
                     pendingCompressVideo = file
                     tab = MainActivity.TAB_VIDEO_COMPRESS
                 },
+                onSendToMask = { file ->
+                    pendingMaskVideo = file
+                    tab = MainActivity.TAB_VIDEO_MASK
+                },
                 onGenerateTitle = { file -> TitleActivity.start(context, file) },
+                onOpenHistory = { tab = MainActivity.TAB_DOWNLOAD_HISTORY },
             )
 
             MainActivity.TAB_GIF -> GifToolScreen(
@@ -285,9 +298,6 @@ private fun MainScreen(
             MainActivity.TAB_MORE -> MoreScreen(
                 modifier = Modifier.padding(padding),
                 onOpenTab = { target -> tab = target },
-                onOpenSettings = {
-                    context.startActivity(Intent(context, AiSettingsActivity::class.java))
-                },
             )
 
             MainActivity.TAB_COMPRESS -> GifCompressScreen(
@@ -306,6 +316,26 @@ private fun MainScreen(
                     tab = MainActivity.TAB_GIF
                 },
             )
+
+            MainActivity.TAB_VIDEO_MASK -> VideoMaskScreen(
+                modifier = Modifier.padding(padding),
+                preloadedVideo = pendingMaskVideo,
+                onPreloadConsumed = { pendingMaskVideo = null },
+                onSendToGif = { file ->
+                    GifConvertCenter.acceptInputAsync(file)
+                    tab = MainActivity.TAB_GIF
+                },
+            )
+
+            MainActivity.TAB_DOWNLOAD_HISTORY -> DownloadHistoryScreen(
+                modifier = Modifier.padding(padding),
+                onRedownload = { url ->
+                    autoDownloadUrl = url
+                    tab = MainActivity.TAB_DOWNLOAD
+                },
+            )
+
+            MainActivity.TAB_SETTINGS -> SettingsScreen(modifier = Modifier.padding(padding))
 
             else -> ImageCompressScreen(modifier = Modifier.padding(padding))
         }

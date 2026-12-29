@@ -47,6 +47,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import com.jhh.myapptools.download.CookieStore
 import com.jhh.myapptools.download.DownloadCenter
+import com.jhh.myapptools.download.DownloadDirStore
 import com.jhh.myapptools.download.FailureReason
 import com.jhh.myapptools.download.LoginSites
 import com.jhh.myapptools.download.NotificationPrefs
@@ -80,8 +81,12 @@ fun DownloadScreen(
     onSendToGif: (File) -> Unit = {},
     /** 下载完成后直接交给「视频压缩」页（免去手动保存再导入） */
     onSendToCompress: (File) -> Unit = {},
+    /** 下载结果 → 「视频打码 / 去水印」页 */
+    onSendToMask: (File) -> Unit = {},
     /** 下载结果 → 独立的「爆款标题」页 */
     onGenerateTitle: (File) -> Unit = {},
+    /** 打开「下载记录」页 */
+    onOpenHistory: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -94,6 +99,7 @@ fun DownloadScreen(
 
     var cookieEntries by remember { mutableStateOf(cookieStore.list()) }
     var useCookie by remember { mutableStateOf(cookieStore.isUseCookieEnabled()) }
+    var customDir by remember { mutableStateOf(DownloadDirStore.current(context)) }
     var url by remember { mutableStateOf("") }
 
     // 随输入/列表变化重算，避免每帧做文件 IO
@@ -184,6 +190,7 @@ fun DownloadScreen(
         permissionGranted = notifyPrefs.isSystemPermissionGranted()
         DownloadCenter.refreshResumable(context)
         cookieEntries = cookieStore.list()
+        customDir = DownloadDirStore.current(context)
     }
 
     LaunchedEffect(prefilledUrl) {
@@ -295,40 +302,11 @@ fun DownloadScreen(
 
     fun quickSaveToDownloads(file: File) {
         scope.launch {
-            val ok = withContext(Dispatchers.IO) {
-                saveToPublicDownloads(context, file, mimeForFile(file))
-            } != null
-            if (ok) {
-                Toast.makeText(context, "已保存到系统下载目录", Toast.LENGTH_SHORT).show()
-                DownloadCenter.appendLog("已保存到系统下载目录：${file.name}")
-            } else {
-                Toast.makeText(context, "保存失败，可改用「另存为」", Toast.LENGTH_LONG).show()
-                DownloadCenter.appendLog("保存到下载目录失败：${file.name}")
+            val result = withContext(Dispatchers.IO) {
+                saveOutputs(context, listOf(file), toPictures = false)
             }
-        }
-    }
-
-    var pendingSave by remember { mutableStateOf<File?>(null) }
-    val saveVideoLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("video/mp4")
-    ) { uri ->
-        val source = pendingSave
-        if (uri == null || source == null) return@rememberLauncherForActivityResult
-        scope.launch {
-            val ok = withContext(Dispatchers.IO) {
-                runCatching {
-                    context.contentResolver.openOutputStream(uri)?.use { out ->
-                        source.inputStream().use { it.copyTo(out) }
-                    } ?: error("openOutputStream 返回 null")
-                }.isSuccess
-            }
-            if (ok) {
-                Toast.makeText(context, "视频已保存成功", Toast.LENGTH_SHORT).show()
-                DownloadCenter.appendLog("视频已保存到：$uri")
-            } else {
-                Toast.makeText(context, "保存失败，请重试", Toast.LENGTH_LONG).show()
-                DownloadCenter.appendLog("保存失败：$uri")
-            }
+            Toast.makeText(context, result.toast, if (result.saved == result.total) Toast.LENGTH_SHORT else Toast.LENGTH_LONG).show()
+            DownloadCenter.appendLog(result.log)
         }
     }
 
@@ -362,7 +340,15 @@ fun DownloadScreen(
                 modifier = Modifier.padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                TitleWithHelp("视频链接", "链接与下载说明", HELP_URL)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(modifier = Modifier.weight(1f)) {
+                        TitleWithHelp("视频链接", "链接与下载说明", HELP_URL)
+                    }
+                    TextButton(onClick = onOpenHistory) { Text("下载记录", maxLines = 1) }
+                }
                 OutlinedTextField(
                     value = url,
                     onValueChange = { raw ->
@@ -473,24 +459,23 @@ fun DownloadScreen(
                             modifier = Modifier.weight(1f),
                         ) { Text("视频压缩", maxLines = 1) }
                     }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                            OutlinedButton(
-                                onClick = { quickSaveToDownloads(file) },
-                                modifier = Modifier.weight(1f),
-                            ) { Text("存到下载", maxLines = 1) }
-                        }
+                    val dir = customDir
+                    if (dir != null) {
+                        Text(
+                            "已自动保存到设置中的目录：${dir.displayName}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                         OutlinedButton(
-                            onClick = {
-                                pendingSave = file
-                                saveVideoLauncher.launch(file.name)
-                            },
-                            modifier = Modifier.weight(1f),
-                        ) { Text("另存为", maxLines = 1) }
+                            onClick = { quickSaveToDownloads(file) },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { Text("存到下载", maxLines = 1) }
                     }
+                    FilledTonalButton(
+                        onClick = { onSendToMask(file) },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("打码 / 去水印", maxLines = 1) }
                     OutlinedButton(
                         onClick = { onGenerateTitle(file) },
                         modifier = Modifier.fillMaxWidth(),
@@ -585,8 +570,8 @@ fun DownloadScreen(
         }
 
         CollapsibleSection(
-            title = "通知与存储",
-            summary = "通知：${if (resultNotify) "开" else "关"}",
+            title = "通知提醒",
+            summary = "下载完成提醒：${if (resultNotify) "开" else "关"}",
         ) {
             Text("通知提醒", style = MaterialTheme.typography.titleSmall)
             Row(
@@ -613,41 +598,6 @@ fun DownloadScreen(
             OutlinedButton(onClick = { openSystemNotificationSettings() }) {
                 Text("打开系统通知设置")
             }
-
-            Text("存储空间", style = MaterialTheme.typography.titleSmall)
-            var storageUsage by remember { mutableStateOf<Long?>(null) }
-            fun refreshUsage() {
-                scope.launch {
-                    storageUsage = withContext(Dispatchers.IO) { AppStorage.totalBytes(context) }
-                }
-            }
-            LaunchedEffect(Unit) { refreshUsage() }
-            Text(
-                text = storageUsage?.let { "缓存与产物共占用 ${formatBytes(it)}" } ?: "统计中…",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            OutlinedButton(
-                onClick = {
-                    scope.launch {
-                        val freed = withContext(Dispatchers.IO) { AppStorage.clean(context) }
-                        DownloadCenter.refreshResumable(context)
-                        Toast.makeText(
-                            context,
-                            "已释放 ${formatBytes(freed)}",
-                            Toast.LENGTH_SHORT,
-                        ).show()
-                        refreshUsage()
-                    }
-                },
-                enabled = !running,
-            ) { Text("清理缓存（保留最近结果）") }
-            Text(
-                "清理范围：下载残留与成品、转 GIF / 压缩产物、导入的临时副本；" +
-                    "每个目录保留最新的一份。下载进行中不可用。",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
         }
 
         // ========== 3. 诊断区（默认折叠，展开后限高）==========
